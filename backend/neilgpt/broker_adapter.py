@@ -188,7 +188,7 @@ class BrokerReadAdapter:
                     "selected": decision.get("selected"),
                     "candidates": decision.get("candidates", []),
                     "candidate_resources": [{
-                        "provider_id": resource_id,
+                        "provider_id": candidate,
                         "model_id": resource.model_id,
                         "cost_class": resource.cost_class,
                     } for candidate in decision.get("candidates", [])

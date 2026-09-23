@@ -4,13 +4,13 @@ NeilGPT is a local-first operator interface over the existing PEPPER Broker. Bro
 
 ## Run locally on Windows
 
-Use two terminals from `D:\PEPPER\projects\neilgpt`:
+Use two terminals from `D:\PEPPER\projects\neilgpt`. The NeilGPT adapter listens on `127.0.0.1:8766`; Vite listens on `127.0.0.1:5173` and proxies `/api` to that adapter.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 $env:PEPPER_BROKER_ROOT = 'D:\PEPPER\projects\broker'
-\.venv\Scripts\python.exe -m uvicorn neilgpt.app:app --app-dir backend --host 127.0.0.1 --port 8765
+\.venv\Scripts\python.exe -m uvicorn neilgpt.app:app --app-dir backend --host 127.0.0.1 --port 8766
 ```
 
 ```powershell
@@ -23,7 +23,7 @@ Open <http://127.0.0.1:5173>. The Vite development server proxies `/api` to the 
 
 ## Run locally on Debian
 
-Create a Python virtual environment, install `backend/requirements.txt`, set `PEPPER_BROKER_ROOT` to the Broker checkout, and start Uvicorn bound to `127.0.0.1:8765`. In another terminal run `npm install && npm run dev` from `frontend`; open the loopback URL printed by Vite.
+Create a Python virtual environment, install `backend/requirements.txt`, set `PEPPER_BROKER_ROOT` to the Broker checkout, and start Uvicorn bound to `127.0.0.1:8766`. In another terminal run `npm install && npm run dev` from `frontend`; open <http://127.0.0.1:5173>.
 
 The adapter reads Broker's registry, persisted missions, summaries, provider observations, and budget state through existing Python APIs. It never reads credential values into an API response. Chat and mission execution delegate to Broker; only Workshop cards and FREEPOOL census enrichment are DEMO/MOCK.
 

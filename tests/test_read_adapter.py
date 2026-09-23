@@ -85,6 +85,20 @@ def test_api_is_read_only_and_projects_live_broker_data_without_secrets(tmp_path
     assert broker.observation_calls == 2
 
 
+def test_mission_routing_candidate_resources_use_candidate_provider_id(tmp_path):
+    broker = ReadOnlyBroker()
+    missions = FixtureMissions()
+    task = missions.items[0]["tasks"][0]
+    task["routing"] = {"decision": {"selected": "local-fixture", "candidates": ["local-fixture"]}}
+    adapter = BrokerReadAdapter(tmp_path, broker=broker, missions=missions, store=ReadOnlyStore())
+
+    response = TestClient(create_app(adapter)).get("/api/missions")
+
+    assert response.status_code == 200
+    candidate = response.json()["missions"][0]["tasks"][0]["trace"]["routing"]["candidate_resources"][0]
+    assert candidate == {"provider_id": "local-fixture", "model_id": "fixture-model", "cost_class": "LOCAL"}
+
+
 def test_api_exposes_only_expected_routes_and_unknown_mission_is_404(tmp_path):
     broker = ReadOnlyBroker()
     adapter = BrokerReadAdapter(tmp_path, broker=broker, missions=FixtureMissions(), store=ReadOnlyStore())
