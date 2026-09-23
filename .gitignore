@@ -13,3 +13,4 @@ frontend/.vite/
 !.env.example
 *.log
 screenshots/
+/.test-basetemp/

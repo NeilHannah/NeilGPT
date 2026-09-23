@@ -11,7 +11,7 @@ class ReadOnlyStore:
         return {} if default is None else default
 
 
-class ReadOnlyMissions:
+class FixtureMissions:
     def __init__(self):
         self.items = [{
             "mission_id": "a" * 32,
@@ -33,6 +33,12 @@ class ReadOnlyMissions:
 
     def load(self, mission_id):
         return next((item for item in self.items if item["mission_id"] == mission_id), None)
+
+    def run_task(self, *_args, **_kwargs):
+        return self.items[0]
+
+    def resume(self, *_args, **_kwargs):
+        return self.items[0]
 
 
 class ReadOnlyBroker:
@@ -61,7 +67,7 @@ class ReadOnlyBroker:
 
 def test_api_is_read_only_and_projects_live_broker_data_without_secrets(tmp_path):
     broker = ReadOnlyBroker()
-    missions = ReadOnlyMissions()
+    missions = FixtureMissions()
     adapter = BrokerReadAdapter(tmp_path, broker=broker, missions=missions, store=ReadOnlyStore())
     client = TestClient(create_app(adapter))
 
@@ -79,12 +85,19 @@ def test_api_is_read_only_and_projects_live_broker_data_without_secrets(tmp_path
     assert broker.observation_calls == 2
 
 
-def test_api_exposes_only_read_routes_and_unknown_mission_is_404(tmp_path):
+def test_api_exposes_only_expected_routes_and_unknown_mission_is_404(tmp_path):
     broker = ReadOnlyBroker()
-    adapter = BrokerReadAdapter(tmp_path, broker=broker, missions=ReadOnlyMissions(), store=ReadOnlyStore())
+    adapter = BrokerReadAdapter(tmp_path, broker=broker, missions=FixtureMissions(), store=ReadOnlyStore())
     app = create_app(adapter)
 
     methods = {method for route in app.routes for method in getattr(route, "methods", set())}
-    assert methods == {"GET", "HEAD"}
+    assert methods == {"GET", "HEAD", "POST"}
     assert TestClient(app).get("/api/missions/" + "b" * 32).status_code == 404
     assert broker.observation_calls == 0
+
+
+def test_health_identifies_explicit_operator_controlled_mode(tmp_path):
+    adapter = BrokerReadAdapter(tmp_path, broker=ReadOnlyBroker(), missions=FixtureMissions(), store=ReadOnlyStore())
+    response = TestClient(create_app(adapter)).get("/api/health")
+    assert response.json()["mode"] == "operator-controlled"
+    assert response.json()["mutation_authority"] == "explicit Broker mission APIs only"

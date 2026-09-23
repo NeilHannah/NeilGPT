@@ -16,8 +16,34 @@ def _excerpt(value: Any, limit: int = 180) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _attempt_metadata(metadata: Any) -> dict[str, Any]:
+    """Expose bounded operational telemetry, never arbitrary adapter metadata."""
+    if not isinstance(metadata, dict):
+        return {}
+    safe: dict[str, Any] = {}
+    telemetry = metadata.get("execution_telemetry")
+    if isinstance(telemetry, dict):
+        usage = telemetry.get("usage") if isinstance(telemetry.get("usage"), dict) else {}
+        phases = telemetry.get("phase_durations_seconds")
+        safe["execution_telemetry"] = {
+            "version": telemetry.get("version"),
+            "last_phase": telemetry.get("last_phase"),
+            "attempt_duration_seconds": telemetry.get("attempt_duration_seconds"),
+            "phase_durations_seconds": phases if isinstance(phases, dict) else {},
+            "usage": {key: usage.get(key) for key in (
+                "prompt_tokens", "completion_tokens", "total_tokens", "prompt_eval_duration",
+                "generation_duration", "tokens_per_second"
+            )},
+            "partial_output_available": telemetry.get("partial_output_available"),
+        }
+    for key in ("timeout_seconds", "max_tokens"):
+        if isinstance(metadata.get(key), (int, float)):
+            safe[key] = metadata[key]
+    return safe
+
+
 class BrokerReadAdapter:
-    """Read-only facade; it deliberately exposes no mission mutation methods."""
+    """Thin NeilGPT facade over Broker's read and explicitly requested APIs."""
 
     def __init__(self, broker_root: str | Path | None = None, *, broker=None, missions=None, store=None):
         self.broker_root = Path(broker_root or os.environ.get("PEPPER_BROKER_ROOT", DEFAULT_BROKER_ROOT)).resolve()
@@ -47,7 +73,8 @@ class BrokerReadAdapter:
                 sys.path.insert(0, root_text)
 
     def health(self) -> dict[str, Any]:
-        return {"status": "ok", "broker": "connected", "mode": "read-only"}
+        return {"status": "ok", "broker": "connected", "mode": "operator-controlled",
+                "mutation_authority": "explicit Broker mission APIs only"}
 
     def providers(self) -> dict[str, Any]:
         observations = self.broker.observations()
@@ -106,10 +133,10 @@ class BrokerReadAdapter:
             "final_status": persisted.get("final_status"),
             "classification": persisted.get("classification"),
             "admission": persisted.get("admission"),
-            "attempts": [{key: attempt.get(key) for key in (
+            "attempts": [{**{key: attempt.get(key) for key in (
                 "attempt_id", "provider_id", "model_id", "role", "status", "executed",
-                "duration_seconds", "runtime_class", "metadata"
-            )} for attempt in result_attempts],
+                "duration_seconds", "runtime_class"
+            )}, "metadata": _attempt_metadata(attempt.get("metadata"))} for attempt in result_attempts],
             "validation": persisted.get("validation", []),
             "review": persisted.get("review", {}),
             "coding_scope": persisted.get("coding_scope"),
@@ -120,6 +147,7 @@ class BrokerReadAdapter:
         }
         return {
             "task_id": task.get("task_id"),
+            "parent_mission": mission.get("mission_id"),
             "id": spec.get("id"),
             "title": _excerpt(spec.get("description"), 110),
             "description": spec.get("description"),
@@ -159,6 +187,12 @@ class BrokerReadAdapter:
                 "routing": {
                     "selected": decision.get("selected"),
                     "candidates": decision.get("candidates", []),
+                    "candidate_resources": [{
+                        "provider_id": resource_id,
+                        "model_id": resource.model_id,
+                        "cost_class": resource.cost_class,
+                    } for candidate in decision.get("candidates", [])
+                      for resource in self.resources if resource.provider_id == candidate],
                     "reason": decision.get("reason"),
                     "exclusions": decision.get("exclusions", []),
                 },
@@ -192,6 +226,67 @@ class BrokerReadAdapter:
             return self._mission_view(mission) if mission is not None else None
         except ValueError:
             return None
+
+    def run_task(self, mission_id: str, task_id: str) -> dict[str, Any]:
+        """Delegate one-task execution to Broker; never authorizes cloud."""
+        result = self.missions.run_task(mission_id, task_id, allow_cloud=False)
+        return self._mission_view(result)
+
+    def resume_mission(self, mission_id: str) -> dict[str, Any]:
+        """Delegate mission resume to Broker; never authorizes cloud."""
+        result = self.missions.resume(mission_id, allow_cloud=False)
+        return self._mission_view(result)
+
+    def retry_task(self, task_id: str, reason: str) -> dict[str, Any]:
+        """Delegate explicitly reasoned retry/invalidation to Broker."""
+        result = self.missions.retry(task_id, reason)
+        return self._mission_view(result)
+
+    def run_chat(self, prompt: str) -> dict[str, Any]:
+        """Use Broker's existing generic run(Task) entry point, local/cloud-safe by default."""
+        root_text = str(self.broker_root)
+        if root_text not in sys.path:
+            sys.path.insert(0, root_text)
+        from pepper_broker.types import Task
+
+        result = self.broker.run(Task(request=prompt, kind="auto", review="auto", allow_cloud=False))
+        routing = result.get("routing", [])
+        attempts = result.get("attempts", [])
+        worker_attempts = [attempt for attempt in attempts if attempt.get("role") == "worker"]
+        latest = worker_attempts[-1] if worker_attempts else None
+        validation = result.get("validation", [])
+        return {
+            "request_id": result.get("task_id"),
+            "final_status": result.get("final_status"),
+            "output": result.get("output"),
+            "classification": result.get("classification"),
+            "admission": result.get("admission"),
+            "provider_id": latest.get("provider_id") if latest else None,
+            "model_id": latest.get("model_id") if latest else None,
+            "cost_class": latest.get("cost_class") if latest else None,
+            "token_usage": _attempt_metadata(latest.get("metadata")).get("execution_telemetry", {}).get("usage") if latest else None,
+            "attempts": [{key: attempt.get(key) for key in (
+                "attempt_id", "provider_id", "model_id", "role", "status", "executed",
+                "duration_seconds", "runtime_class"
+            )} | {"metadata": _attempt_metadata(attempt.get("metadata"))} for attempt in attempts],
+            "routing": [{key: decision.get(key) for key in (
+                "selected", "candidates", "reason", "exclusions", "reviewer", "reviewer_exclusions"
+            ) if key in decision} for decision in routing],
+            "validation": validation,
+            "validation_state": ("FAILED" if any(item.get("status") == "FAILED" for item in validation)
+                                 else "PASSED" if validation and all(item.get("status") == "PASSED" for item in validation)
+                                 else "NOT_PERFORMED"),
+            "review": result.get("review", {}),
+            "escalation": result.get("escalation"),
+            "artifact_mode": (result.get("coding_context") or {}).get("artifact_mode"),
+            "provenance": {"run_id": result.get("task_id"),
+                           "result_reference": f"runs/{result.get('task_id')}/result.json" if result.get("task_id") else None,
+                           "timestamp": result.get("timestamp"),
+                           "result_sha256": result.get("result_sha256")},
+            "cost_classes_used": result.get("cost_classes_used", []),
+            "monetary_cost": None,
+            "codex_equivalent": None,
+        }
 
     def freepool(self) -> dict[str, Any]:
         live = self.providers()

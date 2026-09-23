@@ -3,14 +3,8 @@ import { useEffect, useMemo, useState } from 'react'
 const NAV = [
   { id: 'chat', label: 'Chat', icon: '◌', hint: 'Conversation' },
   { id: 'missions', label: 'Missions', icon: '⌘', hint: 'Execution graph' },
-  { id: 'freepool', label: 'Freepool', icon: '◈', hint: 'Open capacity' },
+  { id: 'freepool', label: 'FREEPOOL', icon: '◈', hint: 'Open capacity' },
   { id: 'workshop', label: 'Workshop', icon: '▦', hint: 'Project spaces' },
-]
-
-const DEMO_MESSAGES = [
-  { role: 'assistant', time: '10:42', text: 'Good morning, Neil. PEPPER is connected in read-only mode. Your Broker missions and local resource health are available in the operations views.' },
-  { role: 'user', time: '10:43', text: 'Show me what is ready to move.' },
-  { role: 'assistant', time: '10:43', text: 'This conversation is a visual demo for Phase 1. Chat execution is intentionally disabled; nothing has been sent to a model.' },
 ]
 
 const PROJECTS = [
@@ -19,6 +13,11 @@ const PROJECTS = [
 ]
 
 function Icon({ children, className = '' }) { return <span className={`icon ${className}`} aria-hidden="true">{children}</span> }
+
+function displayValue(value) {
+  if (value == null) return 'Not available'
+  return typeof value === 'object' ? JSON.stringify(value) : String(value)
+}
 
 function Badge({ children, tone = 'neutral' }) { return <span className={`badge badge-${tone}`}>{children}</span> }
 
@@ -54,40 +53,92 @@ function Sidebar({ page, setPage, connected }) {
       <div className="rene-overline">PRESENCE SYSTEM</div><strong>Renei</strong><p>Avatar and state layer reserved for a future phase.</p>
       <Badge>NOT ACTIVE</Badge>
     </div>
-    <div className="sidebar-bottom"><span className={`mini-led ${connected ? 'on' : ''}`} />{connected ? 'Local Broker link' : 'Waiting for Broker'}<span className="version">PHASE 01</span></div>
+    <div className="sidebar-bottom"><span className={`mini-led ${connected ? 'on' : ''}`} />{connected ? 'Local Broker link' : 'Waiting for Broker'}<span className="version">PHASE 02</span></div>
   </aside>
 }
 
-function ExecutionStrip({ demo = false, provider, model, cost = 'LOCAL', validation = 'NOT RUN', review = 'NOT RUN' }) {
+function ExecutionStrip({ demo = false, provider, model, cost = 'LOCAL', validation = 'NOT RUN', review = 'NOT RUN', usage = 'NOT AVAILABLE' }) {
   return <div className="execution-strip">
     <div className="exec-provider"><span className={`provider-glyph ${cost.toLowerCase()}`}>✳</span><span><b>{provider || 'No provider'}</b><small>{model || 'Execution not performed'}</small></span></div>
     <Badge tone={cost === 'LOCAL' ? 'mint' : cost === 'FREE' ? 'blue' : 'amber'}>{cost}</Badge>
-    <div className="exec-metric"><small>USAGE</small><b>—</b></div>
-    <div className="exec-metric"><small>VALUE OFFSET</small><b>—</b></div>
+    <div className="exec-metric"><small>TOKEN USAGE</small><b>{usage}</b></div>
+    <div className="exec-metric"><small>COST / CODEX EQUIVALENT</small><b>NOT AVAILABLE</b></div>
     <div className="exec-state"><small>VALIDATION</small><Status value={validation} /></div>
     <div className="exec-state"><small>REVIEW</small><Status value={review} /></div>
     {demo && <Badge tone="amber">DEMO</Badge>}
   </div>
 }
 
-function ChatPage({ providers, connected }) {
-  const active = providers.find(p => p.availability_state === 'AVAILABLE' && p.enabled)
+function ChatPage({ providers, connected, submitChat }) {
+  const [messages, setMessages] = useState([])
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const [progress, setProgress] = useState('IDLE')
+  const [error, setError] = useState('')
+  async function send(event) {
+    event.preventDefault()
+    const prompt = draft.trim()
+    if (!prompt || sending || !connected) return
+    setMessages(current => [...current, { role: 'user', text: prompt }])
+    setDraft(''); setSending(true); setError(''); setProgress('REQUESTING_BROKER')
+    try {
+      const response = await submitChat(prompt, setProgress)
+      const text = response.output || `Broker returned ${response.final_status || 'a result without text output'}. ${response.admission?.reason || response.escalation?.reason || ''}`.trim()
+      setMessages(current => [...current, { role: 'assistant', text, response }])
+    } catch (failure) { setError(failure.message || 'Broker chat request failed; no fallback provider was used.') }
+    finally { setSending(false); setProgress('IDLE') }
+  }
   return <div className="chat-layout">
     <section className="chat-main panel">
-      <div className="chat-topline"><div><Badge tone="amber">DEMO TRANSCRIPT</Badge><span className="subtle"> · example only · no model call</span></div><button className="quiet-button" disabled>＋ New chat</button></div>
-      <div className="thread-meta"><span className="thread-orb">✳</span><div><strong>Operations briefing</strong><small>NeilGPT visual preview</small></div><span className="thread-date">TODAY</span></div>
+      <div className="chat-topline"><div><Badge tone="mint">PEPPER BROKER CHAT</Badge><span className="subtle"> · explicit request · no direct provider access</span></div><button className="quiet-button" onClick={() => setMessages([])} disabled={sending}>＋ New chat</button></div>
+      <div className="thread-meta"><span className="thread-orb">✳</span><div><strong>Operations briefing</strong><small>NeilGPT → PEPPER Broker · cloud not authorized</small></div><span className="thread-date">TODAY</span></div>
       <div className="messages">
-        {DEMO_MESSAGES.map((message, index) => <div key={index} className={`message-row ${message.role}`}>
+        {!messages.length && <div className="chat-welcome"><span className="thread-orb">✳</span><h2>Ask PEPPER.</h2><p>Your prompt uses Broker’s existing <code>run(Task)</code> API. Broker controls routing, validation, review and escalation. Token-by-token streaming is not available.</p></div>}
+        {messages.map((message, index) => <div key={index} className={`message-row ${message.role}`}>
           <div className={`message-avatar ${message.role}`}>{message.role === 'assistant' ? 'N' : 'NH'}</div>
-          <div className="message-body"><div className="message-byline"><strong>{message.role === 'assistant' ? 'NeilGPT' : 'You'}</strong><time>{message.time}</time>{message.role === 'assistant' && <Badge tone="amber">DEMO</Badge>}</div>
+          <div className="message-body"><div className="message-byline"><strong>{message.role === 'assistant' ? 'NeilGPT · Broker result' : 'You'}</strong>{message.response && <Status value={message.response.final_status} />}</div>
             <div className="message-bubble">{message.text}</div>
-            {index === 2 && <ExecutionStrip demo provider={active?.provider_id} model={active?.model_id} cost={active?.cost_class || 'LOCAL'} />}
+            {message.response && !message.escalationDismissed && (message.response.escalation || ['PAID_APPROVAL_REQUIRED', 'FREE_CLOUD_REQUIRED', 'ESCALATION_RECOMMENDED'].includes(message.response.final_status)) && <div className="approval-card"><b>ESCALATION REQUEST</b><p>{message.response.escalation?.reason || message.response.final_status}</p><small>Approval or resource override is unavailable here. Broker approval gates remain authoritative; NeilGPT will not authorize scarce or paid execution.</small><div><button disabled>APPROVE ONCE · UNAVAILABLE</button><button disabled>KEEP LOCAL / FREE · UNAVAILABLE</button><button onClick={() => setMessages(current => current.map((item, messageIndex) => messageIndex === index ? { ...item, escalationDismissed: true } : item))}>DISMISS CARD · NO BROKER CHANGE</button></div></div>}
+            {message.response && <>
+              <ExecutionStrip
+                provider={message.response.provider_id}
+                model={message.response.model_id}
+                cost={message.response.cost_class || 'UNKNOWN'}
+                validation={message.response.validation_state}
+                review={message.response.review?.status || 'NOT_PERFORMED'}
+                usage={message.response.token_usage
+                  ? `${message.response.token_usage.prompt_tokens ?? '—'} in / ${message.response.token_usage.completion_tokens ?? '—'} out`
+                  : 'NOT AVAILABLE'}
+              />
+              <details className="chat-trace">
+                <summary>BROKER TRACE · {message.response.request_id || 'RUN ID UNAVAILABLE'}</summary>
+                <div className="trace-section">
+                  <b>Routing</b>
+                  {(message.response.routing || []).map((route, routeIndex) => (
+                    <div key={routeIndex}>
+                      <p>{route.reason || 'Broker route recorded'}</p>
+                      <div>Candidates: {(route.candidates || []).join(', ') || 'none'}</div>
+                      <div>Selected: {route.selected || 'none'}</div>
+                      {(route.exclusions || []).map((item, i) => <p key={i}>{item.provider_id}: {item.reason}</p>)}
+                    </div>
+                  ))}
+                  <b>Artifact mode</b><div>{message.response.artifact_mode || 'Not applicable / not recorded'}</div>
+                  <b>Validation</b>
+                  {(message.response.validation || []).map((item, i) => <div key={i}>{item.validator}: {item.status} {item.reason || ''}</div>)}
+                  <b>Review</b><pre>{JSON.stringify(message.response.review || { status: 'NOT_PERFORMED' }, null, 2)}</pre>
+                  <b>Escalation</b><pre>{JSON.stringify(message.response.escalation || null, null, 2)}</pre>
+                  <b>Provenance</b><pre>{JSON.stringify(message.response.provenance, null, 2)}</pre>
+                  <b>Cost / Codex equivalent</b><div>NOT AVAILABLE</div>
+                </div>
+              </details>
+            </>}
           </div>
         </div>)}
+        {sending && <div className="chat-progress" role="status"><span className="pulse-dot" /> Broker operation: {progress.replaceAll('_', ' ')}</div>}
       </div>
-      <div className="chat-disabled"><span>PHASE 1 · READ ONLY</span><p>Broker-backed chat execution will be enabled only through an explicit, reviewed Broker action.</p></div>
-      <div className="composer"><button className="composer-plus" disabled>＋</button><div className="composer-placeholder">Chat execution is disabled in Phase 1</div><button className="send-button" disabled aria-label="Send">↑</button></div>
-      <div className="composer-foot"><span>Nothing is sent to a provider from this screen.</span><span>LOCAL-FIRST · BROKER CONTROLLED</span></div>
+      {error && <div className="api-alert" role="alert">{error}</div>}
+      <form className="composer" onSubmit={send}><button className="composer-plus" type="button" disabled>＋</button><input className="composer-input" value={draft} onChange={event => setDraft(event.target.value)} disabled={!connected || sending} placeholder={connected ? 'Message PEPPER Broker…' : 'BROKER DISCONNECTED · sending disabled'} aria-label="Message PEPPER Broker" /><button className="send-button" type="submit" disabled={!connected || sending || !draft.trim()} aria-label="Submit to Broker">{sending ? '…' : '↑'}</button></form>
+      <div className="composer-foot"><span>{connected ? 'Explicit submit → Broker run(Task) · allow_cloud=false' : 'BROKER DISCONNECTED · execution disabled'}</span><span>NO DIRECT PROVIDER ACCESS</span></div>
     </section>
     <aside className="chat-rail">
       <div className="rail-heading"><div><div className="eyebrow">SYSTEM SNAPSHOT</div><h3>Broker pulse</h3></div><span className={`pulse-dot ${connected ? '' : 'off'}`} /></div>
@@ -97,14 +148,16 @@ function ChatPage({ providers, connected }) {
         {!providers.some(p => p.cost_class === 'LOCAL') && <div className="empty-inline">Provider inventory appears when Broker is connected.</div>}
       </div>
       <div className="rail-note"><span>ⓘ</span><p>Availability means structurally discoverable. It does not guarantee a task will complete.</p></div>
-      <div className="rene-slot"><div className="rene-mini">R</div><div><small>RENEI STATE SLOT</small><b>Reserved for future presence</b></div><span>◌</span></div>
     </aside>
   </div>
 }
 
-function MissionPage({ missions, onSelect }) {
+function MissionPage({ missions, onSelect, connected, runTask, resumeMission, running, operationMessage }) {
   const [selectedId, setSelectedId] = useState(missions[0]?.mission_id || '')
   const [filter, setFilter] = useState('ALL')
+  const [confirmTask, setConfirmTask] = useState(null)
+  const [resumeConfirmation, setResumeConfirmation] = useState(false)
+  const [typedMissionId, setTypedMissionId] = useState('')
   useEffect(() => { if (!missions.some(m => m.mission_id === selectedId)) setSelectedId(missions[0]?.mission_id || '') }, [missions, selectedId])
   const selected = missions.find(m => m.mission_id === selectedId)
   const tasks = selected?.tasks || []
@@ -114,7 +167,7 @@ function MissionPage({ missions, onSelect }) {
       <div className="summary-card"><small>MISSIONS</small><strong>{missions.length.toString().padStart(2, '0')}</strong><span>Persisted in Broker</span></div>
       <div className="summary-card"><small>ACTIVE TASKS</small><strong>{tasks.filter(t => ['QUEUED', 'RUNNING', 'RESUMABLE'].includes(t.status)).length.toString().padStart(2, '0')}</strong><span>Current selected mission</span></div>
       <div className="summary-card"><small>COMPLETED</small><strong>{tasks.filter(t => t.status === 'COMPLETED').length.toString().padStart(2, '0')}</strong><span>Broker-reported state</span></div>
-      <div className="summary-card"><small>OPERATOR MODE</small><strong className="small-value">READ ONLY</strong><span>Controls shown, not wired</span></div>
+      <div className="summary-card"><small>OPERATOR MODE</small><strong className="small-value">CONTROLLED</strong><span>Explicit Broker actions</span></div>
     </div>
     <div className="mission-grid">
       <section className="panel mission-list-panel">
@@ -122,35 +175,47 @@ function MissionPage({ missions, onSelect }) {
         {missions.length ? missions.map(m => <button key={m.mission_id} className={`mission-choice ${selectedId === m.mission_id ? 'selected' : ''}`} onClick={() => setSelectedId(m.mission_id)}>
           <span className="mission-icon">⌘</span><span className="mission-choice-copy"><b>{m.objective || m.mission_id}</b><small>{m.mission_id}</small></span><Status value={m.status} />
         </button>) : <div className="empty-state"><div>⌘</div><b>No persisted missions found</b><span>Mission state is read from Broker's local store.</span></div>}
-        <div className="readonly-callout"><span>◉</span><div><b>Operator actions are disabled</b><small>Run, resume, retry and stop controls are visual placeholders in this phase.</small></div></div>
+        <div className="readonly-callout"><span>◉</span><div><b>Broker remains authoritative</b><small>Run one task, reasoned retry and resume use native Broker mission APIs. Stop remains unavailable because Broker exposes no suitable API.</small></div></div>
       </section>
       <section className="panel mission-detail-panel">
         {selected ? <>
           <div className="panel-heading mission-detail-heading"><div><div className="eyebrow">MISSION DAG · {selected.task_count} TASKS</div><h2>{selected.objective || 'Mission details'}</h2><div className="mono-sub">{selected.mission_id}</div></div><Status value={selected.status} /></div>
-          <div className="mission-toolbar"><div className="filter-tabs">{['ALL', 'QUEUED', 'COMPLETED', 'BLOCKED', 'ESCALATION_REQUIRED'].map(value => <button key={value} className={filter === value ? 'current' : ''} onClick={() => setFilter(value)}>{value.replaceAll('_', ' ')}</button>)}</div><div className="disabled-controls"><button disabled title="Read-only phase">RUN TASK</button><button disabled>RESUME</button><button disabled>RETRY</button><button disabled>STOP</button></div></div>
-          <div className="dag-list">{visible.map((task, index) => <button className="dag-task" key={task.task_id} onClick={() => onSelect(task)}>
+          <div className="mission-toolbar"><div className="filter-tabs">{['ALL', 'QUEUED', 'COMPLETED', 'BLOCKED', 'ESCALATION_REQUIRED'].map(value => <button key={value} className={filter === value ? 'current' : ''} onClick={() => setFilter(value)}>{value.replaceAll('_', ' ')}</button>)}</div><div className="mission-actions"><button className="run-one-button" disabled={!connected || running} onClick={() => setResumeConfirmation(true)}>RESUME MISSION</button><button disabled title="Broker exposes no safe task-stop operation">STOP · UNAVAILABLE</button></div></div>
+          {operationMessage && <div className="operation-message" role="status">{operationMessage}</div>}
+          <div className="dag-list">{visible.map((task, index) => <div className="dag-task" role="button" tabIndex={0} key={task.task_id} onClick={() => onSelect(task)} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) onSelect(task) }}>
             <div className="dag-track"><span className={`dag-node ${task.status === 'COMPLETED' ? 'done' : ''}`}>{task.status === 'COMPLETED' ? '✓' : String(index + 1).padStart(2, '0')}</span>{index < visible.length - 1 && <i />}</div>
             <div className="dag-task-main"><div className="dag-task-title"><b>{task.id}</b><Status value={task.status} /></div><p>{task.title}</p><div className="dag-meta"><span>{task.kind}</span>{task.depends_on.length > 0 && <span>DEPENDS ON {task.depends_on.join(', ')}</span>}{task.coding_target?.path && <span className="path-chip">⌁ {task.coding_target.path}</span>}</div></div>
             <div className="dag-provider">{task.selected_provider ? <><b>{task.selected_provider}</b><small>{task.selected_model}</small></> : <span>Not routed</span>}<small>GEN {task.provenance.generation}</small></div><span className="chevron">›</span>
-          </button>)}</div>
+            <span className="dag-run-action" onClick={event => { event.stopPropagation(); setConfirmTask(task) }}><button disabled={!connected || running} aria-label={`Run one task ${task.id}`}>RUN ONE TASK</button></span>
+          </div>)}</div>
         </> : <div className="empty-state"><div>⌘</div><b>Select a mission</b><span>Live task state and provenance will appear here.</span></div>}
       </section>
     </div>
+    {confirmTask && <div className="confirm-backdrop" role="presentation"><section className="confirm-card" role="dialog" aria-modal="true" aria-labelledby="run-confirm-title"><div className="eyebrow">BROKER CONTROL · EXACTLY ONE TASK</div><h2 id="run-confirm-title">Run one task?</h2><dl><dt>Mission</dt><dd>{selected?.mission_id}</dd><dt>Task</dt><dd>{confirmTask.id} · {confirmTask.title}</dd><dt>Target</dt><dd>{confirmTask.coding_target?.path || 'No coding target declared'}</dd><dt>Current state</dt><dd>{confirmTask.status}; dependencies: {confirmTask.depends_on.join(', ') || 'none'}</dd><dt>Recorded selection</dt><dd>{confirmTask.selected_provider ? `${confirmTask.selected_provider} / ${confirmTask.selected_model} · ${confirmTask.cost_class || 'class unknown'}` : 'No persisted execution selection'}</dd><dt>Last routing candidates</dt><dd>{confirmTask.trace?.routing?.candidate_resources?.length ? confirmTask.trace.routing.candidate_resources.map(resource => `${resource.provider_id} / ${resource.model_id} (${resource.cost_class})`).join('; ') : 'Not recorded; Broker will determine at execution'}</dd><dt>Scarce/paid possibility</dt><dd>{confirmTask.trace?.routing?.candidate_resources?.length ? (confirmTask.trace.routing.candidate_resources.some(resource => !['LOCAL', 'FREE'].includes(resource.cost_class)) ? 'A restricted class appears among recorded candidates; Broker gates apply and NeilGPT cannot approve it.' : 'No restricted class in recorded candidates; final admission remains Broker-authoritative.') : 'Unknown from persisted routing evidence; Broker gates remain authoritative.'}</dd><dt>Approval boundary</dt><dd>Last routing data is informational and may be stale. Broker decides final routing. NeilGPT grants no scarce/paid approval; cloud is not authorized.</dd></dl><label className="confirm-check"><input type="checkbox" id="run-confirm-check" /> I explicitly request Broker to run only this task; Broker retains all admission and approval gates.</label><div className="confirm-actions"><button onClick={() => setConfirmTask(null)}>CANCEL</button><button className="run-one-button" onClick={async () => { const check = document.getElementById('run-confirm-check'); if (!check?.checked) return; const task = confirmTask; setConfirmTask(null); await runTask(selected.mission_id, task.id) }} disabled={!connected || running}>RUN ONE TASK</button></div></section></div>}
+    {resumeConfirmation && <div className="confirm-backdrop"><section className="confirm-card" role="dialog" aria-modal="true" aria-labelledby="resume-confirm-title"><div className="eyebrow">MISSION-WIDE CONTROL</div><h2 id="resume-confirm-title">Resume mission?</h2><p className="danger-note">Resume may execute multiple newly eligible tasks in one Broker operation. This is not equivalent to RUN ONE TASK.</p><dl><dt>Mission</dt><dd>{selected?.mission_id}</dd><dt>Scope</dt><dd>Broker may continue all eligible mission work under its normal policy.</dd><dt>Cloud authorization</dt><dd>NeilGPT does not grant cloud authorization; Broker gates remain in force.</dd></dl><label className="resume-confirm-label">Type the exact mission ID to confirm<input value={typedMissionId} onChange={event => setTypedMissionId(event.target.value)} /></label><div className="confirm-actions"><button onClick={() => { setResumeConfirmation(false); setTypedMissionId('') }}>CANCEL</button><button className="run-one-button" disabled={!connected || running || typedMissionId !== selected?.mission_id} onClick={async () => { const mid = selected.mission_id; setResumeConfirmation(false); setTypedMissionId(''); await resumeMission(mid) }}>RESUME MISSION</button></div></section></div>}
   </div>
 }
 
-function MissionDrawer({ task, onClose }) {
+function MissionDrawer({ task, onClose, onRetry, connected, running }) {
+  const [retryOpen, setRetryOpen] = useState(false)
+  const [retryReason, setRetryReason] = useState('')
+  const [retryTaskConfirmation, setRetryTaskConfirmation] = useState('')
   if (!task) return null
   return <div className="drawer-backdrop" onClick={onClose}><aside className="task-drawer" onClick={event => event.stopPropagation()}>
-    <div className="drawer-head"><div><div className="eyebrow">BROKER TRACE · READ ONLY</div><h2>{task.id}</h2></div><button className="icon-button" onClick={onClose}>×</button></div>
+    <div className="drawer-head"><div><div className="eyebrow">BROKER TRACE</div><h2>{task.id}</h2></div><button className="icon-button" onClick={onClose}>×</button></div>
     <p className="drawer-description">{task.description}</p>
     <div className="drawer-status"><Status value={task.status} /><Badge>{task.kind}</Badge><Badge>GEN {task.provenance.generation}</Badge></div>
+    <div className="drawer-actions"><button disabled={!connected || running} onClick={() => setRetryOpen(true)}>RETRY · BROKER CONTROLLED</button><small>Broker records the reason and applies its normal descendant invalidation rules.</small></div>
+    <ExecutionStrip provider={task.selected_provider} model={task.selected_model} cost={task.cost_class || 'LOCAL'} validation={task.validation_state} review={task.review_state} usage={(() => { const usage = task.trace?.result?.attempts?.at(-1)?.metadata?.execution_telemetry?.usage; return usage?.prompt_tokens != null || usage?.completion_tokens != null ? `${usage.prompt_tokens ?? '—'} in / ${usage.completion_tokens ?? '—'} out` : 'NOT AVAILABLE' })()} />
     <TraceSection title="Routing candidates"><div className="trace-selected">Selected: <b>{task.trace?.routing?.selected || task.selected_provider || 'None recorded'}</b></div><p>{task.trace?.routing?.reason || 'No persisted routing decision.'}</p>{(task.trace?.routing?.candidates || []).map(candidate => <div className="trace-row" key={candidate}><span>{candidate}</span><Badge tone="mint">CANDIDATE</Badge></div>)}{(task.trace?.routing?.exclusions || []).map((item, i) => <div className="trace-exclusion" key={i}><b>{item.provider_id}</b><span>{item.reason}</span></div>)}</TraceSection>
     {task.coding_target && <TraceSection title="Authoritative coding target"><div className="trace-row"><span>Path</span><code>{task.coding_target.path}</code></div><div className="trace-row"><span>Symbols</span><code>{task.coding_target.symbols.join(', ') || '—'}</code></div><div className="trace-hash">BASE SHA · {task.coding_target.base_sha256 || 'Not recorded'}</div></TraceSection>}
     <TraceSection title="Execution & budgets"><div className="trace-row"><span>Provider / model</span><code>{task.selected_provider || '—'} / {task.selected_model || '—'}</code></div><div className="trace-row"><span>Attempts</span><code>{task.attempt_count}</code></div><div className="trace-row"><span>Artifact mode</span><code>{task.trace?.result?.coding_context?.artifact_mode || '—'}</code></div><div className="trace-row"><span>Estimated input</span><code>{task.trace?.result?.coding_context?.estimated_input ?? '—'}</code></div></TraceSection>
+    <TraceSection title="Broker outcome"><div className="trace-row"><span>Result</span><code>{displayValue(task.trace?.result?.final_status)}</code></div><div className="trace-row"><span>Classification</span><code>{displayValue(task.trace?.result?.classification?.class || task.trace?.result?.classification?.code || task.trace?.result?.classification)}</code></div><div className="trace-row"><span>Admission</span><code>{displayValue(task.trace?.result?.admission?.classification || task.trace?.result?.admission?.status || task.trace?.result?.admission)}</code></div></TraceSection>
+    <TraceSection title="Attempt evidence">{(task.trace?.result?.attempts || []).map((attempt, index) => { const telemetry = attempt.metadata?.execution_telemetry || {}; const usage = telemetry.usage || {}; return <div className="attempt-card" key={`${attempt.attempt_id}-${index}`}><div><b>Attempt {attempt.attempt_id ?? index + 1} · {attempt.role || 'worker'}</b><Status value={attempt.status} /></div><small>{attempt.provider_id} / {attempt.model_id} · {attempt.runtime_class || 'runtime class unavailable'} · {attempt.duration_seconds == null ? 'duration unavailable' : `${Number(attempt.duration_seconds).toFixed(1)}s`}</small><small>Phase: {telemetry.last_phase || 'not recorded'} · Tokens: {usage.prompt_tokens ?? '—'} in / {usage.completion_tokens ?? '—'} out · Output budget: {attempt.metadata?.max_tokens ?? '—'} · Timeout: {attempt.metadata?.timeout_seconds ?? '—'}</small></div> })}{!task.trace?.result?.attempts?.length && <small>No detailed persisted run attempts available.</small>}</TraceSection>
     <TraceSection title="Validation & review"><div className="trace-row"><span>Validation</span><Status value={task.validation_state} /></div>{(task.trace?.result?.validation || []).map((v, i) => <div className="trace-row" key={i}><span>{v.validator}</span><Status value={v.status} /></div>)}<div className="trace-row"><span>Review</span><Status value={task.review_state} /></div><div className="trace-row"><span>Escalation</span><Status value={task.escalation_state} /></div></TraceSection>
-    <TraceSection title="Provenance"><div className="trace-row"><span>Run ID</span><code>{task.provenance.run_id || '—'}</code></div><div className="trace-row"><span>Result</span><code>{task.provenance.result_reference || '—'}</code></div><div className="trace-hash">SHA-256 · {task.provenance.result_sha256 || 'Not recorded'}</div>{task.trace?.result?.git_commit && <div className="trace-row"><span>Git commit</span><code>{task.trace.result.git_commit}</code></div>}</TraceSection>
-  </aside></div>
+    {task.escalation_state && task.escalation_state !== 'NONE' && <TraceSection title="Approval / escalation"><div className="approval-card"><b>ESCALATION REQUEST</b><p>{task.trace?.result?.classification || task.escalation_state}</p><small>Approval remains disabled: Broker exposes no explicit safe approve-once API. This interface will not authorize scarce or paid execution.</small><div><button disabled>APPROVE ONCE · UNAVAILABLE</button><button disabled>KEEP LOCAL / FREE · UNAVAILABLE</button><button onClick={onClose}>CANCEL / CLOSE</button></div></div></TraceSection>}
+    <TraceSection title="Provenance"><div className="trace-row"><span>Mission / task</span><code>{task.parent_mission || 'See mission header'} / {task.task_id}</code></div><div className="trace-row"><span>Run ID</span><code>{task.provenance.run_id || '—'}</code></div><div className="trace-row"><span>Result</span><code>{task.provenance.result_reference || '—'}</code></div><div className="trace-hash">SHA-256 · {task.provenance.result_sha256 || 'Not recorded'}</div>{task.trace?.result?.git_commit && <div className="trace-row"><span>Git commit</span><code>{task.trace.result.git_commit}</code></div>}</TraceSection>
+  </aside>{retryOpen && <div className="confirm-backdrop" role="presentation" onClick={event => event.stopPropagation()}><section className="confirm-card" role="dialog" aria-modal="true" aria-labelledby="retry-confirm-title" onClick={event => event.stopPropagation()}><div className="eyebrow">EXPLICIT REGENERATION · BROKER CONTROLLED</div><h2 id="retry-confirm-title">Retry task?</h2><p className="danger-note">Broker retry may increment this task's generation and invalidate dependent work. Completed descendants or decomposed-parent state follow Broker semantics.</p><dl><dt>Mission / task</dt><dd>{task.parent_mission}:{task.id}</dd><dt>Current status</dt><dd>{task.status}</dd></dl><label className="resume-confirm-label">Document why this task should be retried<textarea value={retryReason} onChange={event => setRetryReason(event.target.value)} /></label><label className="resume-confirm-label">Type task ID to confirm<input value={retryTaskConfirmation} onChange={event => setRetryTaskConfirmation(event.target.value)} /></label><div className="confirm-actions"><button onClick={() => setRetryOpen(false)}>CANCEL</button><button className="run-one-button" disabled={!connected || running || !retryReason.trim() || retryTaskConfirmation !== task.id} onClick={async () => { const reason = retryReason.trim(); setRetryOpen(false); await onRetry(task.parent_mission, task.id, reason) }}>RETRY VIA BROKER</button></div></section></div>}</div>
 }
 
 function TraceSection({ title, children }) { return <section className="trace-section"><h3>{title}</h3>{children}</section> }
@@ -170,7 +235,7 @@ function FreepoolPage({ data }) {
 }
 
 function WorkshopPage() {
-  return <div className="workshop-view"><div className="workshop-banner"><div className="workshop-mark">⌘</div><div><div className="eyebrow">PROJECT SPACES · PREVIEW</div><h2>Build with context.</h2><p>Project workspaces are a shell in Phase 1. No workspace discovery or project mutation is active.</p></div><Badge tone="amber">DEMO CATALOG</Badge></div><div className="project-grid">{PROJECTS.map(project => <article className="project-card" key={project.name}><div className={`project-cover ${project.accent}`}><span className="cover-grid" /><span className="project-initial">{project.name.slice(0, 1)}</span><Badge>{project.state}</Badge></div><div className="project-info"><div className="eyebrow">{project.type}</div><h3>{project.name}</h3><p>{project.description}</p><div className="project-footer"><span>Workspace card · demo</span><button disabled>OPEN SPACE <b>↗</b></button></div></div></article>)}</div><div className="workshop-foot"><span>LOCAL WORKSPACES</span><i /><span>PROJECT MUTATION DISABLED</span><i /><span>PHASE 1 SHELL</span></div></div>
+  return <div className="workshop-view"><div className="workshop-banner"><div className="workshop-mark">⌘</div><div><div className="eyebrow">PROJECT SPACES · PREVIEW</div><h2>Build with context.</h2><p>Workshop remains a lightweight project shell. No workspace discovery or project mutation is active.</p></div><Badge tone="amber">DEMO CATALOG</Badge></div><div className="project-grid">{PROJECTS.map(project => <article className="project-card" key={project.name}><div className={`project-cover ${project.accent}`}><span className="cover-grid" /><span className="project-initial">{project.name.slice(0, 1)}</span><Badge>{project.state}</Badge></div><div className="project-info"><div className="eyebrow">{project.type}</div><h3>{project.name}</h3><p>{project.description}</p><div className="project-footer"><span>Workspace card · demo</span><button disabled>OPEN SPACE <b>↗</b></button></div></div></article>)}</div><div className="workshop-foot"><span>LOCAL WORKSPACES</span><i /><span>PROJECT MUTATION DISABLED</span><i /><span>PHASE 2 SHELL</span></div></div>
 }
 
 export default function App() {
@@ -182,6 +247,8 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [selectedTask, setSelectedTask] = useState(null)
+  const [operationMessage, setOperationMessage] = useState('')
+  const [running, setRunning] = useState(false)
 
   async function refresh() {
     setRefreshing(true)
@@ -206,10 +273,84 @@ export default function App() {
 
   useEffect(() => { refresh() }, [])
 
+  async function brokerOperation(path, payload) {
+    setRunning(true)
+    setOperationMessage('Broker accepted the explicit request; waiting for its operation result…')
+    try {
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+      if (!response.ok) throw new Error((await response.json()).detail || 'Broker request rejected')
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const frames = buffer.split('\n\n')
+        buffer = frames.pop() || ''
+        for (const frame of frames) {
+          const dataLine = frame.split('\n').find(line => line.startsWith('data: '))
+          if (!dataLine) continue
+          const event = JSON.parse(dataLine.slice(6))
+          if (event.state === 'BROKER_OPERATION_FAILED') setOperationMessage(`Broker operation failed (${event.error}); refresh state and inspect Broker Trace.`)
+          else if (event.state === 'BROKER_RETURNED') {
+            setMissions(current => [event.mission, ...current.filter(item => item.mission_id !== event.mission.mission_id)])
+            setOperationMessage('Broker returned its persisted mission state. Review status and trace before another action.')
+          } else setOperationMessage(event.state.replaceAll('_', ' '))
+        }
+      }
+      await refresh()
+    } catch (operationError) {
+      setOperationMessage(operationError.message || 'Broker disconnected; execution state may need refreshing.')
+      if (operationError instanceof TypeError) setConnected(false)
+    } finally { setRunning(false) }
+  }
+
+  async function brokerChat(prompt, onProgress) {
+    try {
+      const response = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt }) })
+      if (!response.ok) throw new Error((await response.json()).detail || 'Broker rejected the chat request')
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const frames = buffer.split('\n\n')
+        buffer = frames.pop() || ''
+        for (const frame of frames) {
+          const dataLine = frame.split('\n').find(line => line.startsWith('data: '))
+          if (!dataLine) continue
+          const event = JSON.parse(dataLine.slice(6))
+          onProgress(event.state)
+          if (event.state === 'BROKER_OPERATION_FAILED') throw new Error(`Broker operation failed (${event.error})`)
+          if (event.state === 'BROKER_RETURNED') return event.response
+        }
+      }
+      throw new Error('Broker stream ended without a result; refresh Broker evidence before resubmitting.')
+    } catch (chatError) {
+      if (chatError instanceof TypeError) setConnected(false)
+      throw chatError
+    }
+  }
+
+  function runTask(missionId, taskId) {
+    return brokerOperation(`/api/missions/${encodeURIComponent(missionId)}/tasks/${encodeURIComponent(taskId)}/run`, { confirmed: true })
+  }
+
+  function resumeMission(missionId) {
+    return brokerOperation(`/api/missions/${encodeURIComponent(missionId)}/resume`, { confirmation: missionId })
+  }
+
+  function retryTask(missionId, taskId, reason) {
+    return brokerOperation(`/api/missions/${encodeURIComponent(missionId)}/tasks/${encodeURIComponent(taskId)}/retry`, { reason })
+  }
+
   const pageInfo = useMemo(() => ({
     chat: ['OPERATOR CONSOLE / 01', 'Chat'],
     missions: ['EXECUTION OVERSIGHT / 02', 'Missions'],
-    freepool: ['CAPACITY INTELLIGENCE / 03', 'Freepool'],
+    freepool: ['CAPACITY INTELLIGENCE / 03', 'FREEPOOL'],
     workshop: ['PROJECT SPACES / 04', 'Workshop'],
   }[page]), [page])
 
@@ -221,13 +362,13 @@ export default function App() {
       <Header title={pageInfo[1]} eyebrow={pageInfo[0]} connected={connected} onRefresh={refresh} refreshing={refreshing} />
       <div className="page-body">
         {error && <div className="api-alert"><span>!</span>{error}<button onClick={refresh}>RETRY</button></div>}
-        {page === 'chat' && <ChatPage providers={providers} connected={connected} />}
-        {page === 'missions' && <MissionPage missions={missions} onSelect={setSelectedTask} />}
+        {page === 'chat' && <ChatPage providers={providers} connected={connected} submitChat={brokerChat} />}
+        {page === 'missions' && <MissionPage missions={missions} onSelect={setSelectedTask} connected={connected} runTask={runTask} resumeMission={resumeMission} running={running} operationMessage={operationMessage} />}
         {page === 'freepool' && <FreepoolPage data={freepool} />}
         {page === 'workshop' && <WorkshopPage />}
       </div>
-      <footer className="footer-line"><span>NEILGPT <b>0.1</b></span><i /><span>PEPPER BROKER AUTHORITY</span><i /><span>READ-ONLY PHASE</span><span className="footer-right">LOCAL-FIRST BY DESIGN</span></footer>
+      <footer className="footer-line"><span>NEILGPT <b>0.2</b></span><i /><span>PEPPER BROKER AUTHORITY</span><i /><span>CONTROLLED OPERATOR PHASE</span><span className="footer-right">LOCAL-FIRST BY DESIGN</span></footer>
     </main>
-    {selectedTask && page === 'missions' && <MissionDrawer task={selectedTask} onClose={() => setSelectedTask(null)} />}
+    {selectedTask && page === 'missions' && <MissionDrawer task={selectedTask} onClose={() => setSelectedTask(null)} onRetry={retryTask} connected={connected} running={running} />}
   </div>
 }
