@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import os
 import sys
+import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
 
 DEFAULT_BROKER_ROOT = Path(__file__).resolve().parents[3] / "broker"
+FARM_OBJECTIVE_MARKER = "[NEILGPT_FARM_V1]"
 
 
 def _excerpt(value: Any, limit: int = 180) -> str:
@@ -74,7 +77,32 @@ class BrokerReadAdapter:
 
     def health(self) -> dict[str, Any]:
         return {"status": "ok", "broker": "connected", "mode": "operator-controlled",
-                "mutation_authority": "explicit Broker mission APIs only"}
+                "mutation_authority": "explicit Broker mission APIs only",
+                "workspace_root": str(getattr(self.store, "boundary", self.broker_root))}
+
+    @staticmethod
+    def is_farm_objective(objective: Any) -> bool:
+        return isinstance(objective, str) and objective.startswith(FARM_OBJECTIVE_MARKER + "\n")
+
+    def create_farm_mission(self, objective: str, *, workspace: str | None = None,
+                            constraints: str = "", acceptance_criteria: str = "") -> dict[str, Any]:
+        """Ask Broker to create its native rule-template plan; never executes it."""
+        self.validate_farm_workspace(workspace)
+        sections = [FARM_OBJECTIVE_MARKER, "FARM TO BROKER REQUEST", "Objective:\n" + objective.strip()]
+        if workspace:
+            sections.append("Workspace (Broker root):\n" + str(self.broker_root))
+        if constraints.strip():
+            sections.append("Operator constraints:\n" + constraints.strip())
+        if acceptance_criteria.strip():
+            sections.append("Acceptance criteria:\n" + acceptance_criteria.strip())
+        sections.append("Planning note: use Broker's native deterministic rule-template only. Do not invent coding targets. No shell-command execution or repository application is authorized.")
+        # Omitting specs deliberately delegates planning to Broker's existing rule template.
+        mission = self.missions.create("\n\n".join(sections))
+        return self._mission_view(mission)
+
+    def validate_farm_workspace(self, workspace: str | None) -> None:
+        if workspace and Path(workspace).expanduser().resolve() != self.broker_root:
+            raise ValueError("Broker is configured for one workspace; the submitted workspace must match it")
 
     def providers(self) -> dict[str, Any]:
         observations = self.broker.observations()
@@ -129,6 +157,51 @@ class BrokerReadAdapter:
         persisted = self.store.read(task.get("result_reference"), {}) if task.get("result_reference") else {}
         result_attempts = persisted.get("attempts") or []
         coding_context = persisted.get("coding_context") or {}
+        admission = persisted.get("admission") if isinstance(persisted.get("admission"), dict) else {}
+        escalation = persisted.get("escalation") if isinstance(persisted.get("escalation"), dict) else {}
+        artifact_rejection = persisted.get("coding_artifact_rejection") if isinstance(persisted.get("coding_artifact_rejection"), dict) else {}
+        edit_failure = persisted.get("coding_edit_failure") if isinstance(persisted.get("coding_edit_failure"), dict) else {}
+        artifact = None
+        raw_output = persisted.get("output")
+        if spec.get("kind") == "coding" and isinstance(raw_output, str):
+            try:
+                envelope = json.loads(raw_output)
+                files = envelope.get("files") if isinstance(envelope, dict) else None
+                artifact_files = []
+                for item in files if isinstance(files, list) else []:
+                    if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                        continue
+                    content = item.get("content")
+                    artifact_files.append({
+                        "path": item["path"],
+                        "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest()
+                        if isinstance(content, str) else None,
+                        "base_sha256": (coding_context.get("target_evidence") or {}).get("base_sha256"),
+                    })
+                if artifact_files:
+                    validation_records = persisted.get("validation", [])
+                    artifact_validator_passed = any(
+                        record.get("validator") == "coding-artifact" and record.get("status") == "PASSED"
+                        for record in validation_records if isinstance(record, dict)
+                    )
+                    scope_records = [record for record in validation_records
+                                     if isinstance(record, dict) and record.get("validator") == "coding-scope"]
+                    scope_passed = not scope_records or all(record.get("status") == "PASSED" for record in scope_records)
+                    ready = (task.get("validation_state") == "PASSED"
+                             and artifact_validator_passed and scope_passed)
+                    artifact = {
+                        "state": "ARTIFACT_READY_APPLICATION_REQUIRED" if ready else "ARTIFACT_NOT_VALIDATED_OR_REJECTED",
+                        "files": artifact_files,
+                        "artifact_sha256": ((persisted.get("worker_artifact") or {}).get("sha256")
+                                            or hashlib.sha256(raw_output.encode("utf-8")).hexdigest()),
+                        "simulation_result_sha256": coding_context.get("result_sha256"),
+                        "diff_sha256": persisted.get("coding_diff_sha256"),
+                        "validation_state": task.get("validation_state", "NOT_PERFORMED"),
+                        "review_state": task.get("review_state", "NOT_PERFORMED"),
+                        "automatically_applied": False,
+                    }
+            except (ValueError, TypeError):
+                artifact = None
         trace_result = {
             "final_status": persisted.get("final_status"),
             "classification": persisted.get("classification"),
@@ -139,6 +212,9 @@ class BrokerReadAdapter:
             )}, "metadata": _attempt_metadata(attempt.get("metadata"))} for attempt in result_attempts],
             "validation": persisted.get("validation", []),
             "review": persisted.get("review", {}),
+            "escalation": ({key: _excerpt(escalation.get(key), 300)
+                            for key in ("reason", "next_action", "status")
+                            if escalation.get(key) is not None} if escalation else None),
             "coding_scope": persisted.get("coding_scope"),
             "coding_context": {key: coding_context.get(key) for key in (
                 "artifact_mode", "estimated_input", "reason", "target_evidence"
@@ -152,6 +228,10 @@ class BrokerReadAdapter:
             "title": _excerpt(spec.get("description"), 110),
             "description": spec.get("description"),
             "kind": spec.get("kind", "auto"),
+            "expected_complexity": spec.get("expected_complexity", "auto"),
+            "required_capabilities": list(spec.get("required_capabilities", [])),
+            "validators": list(spec.get("validators", [])),
+            "review_requirement": spec.get("review", "auto"),
             "status": task.get("status"),
             "depends_on": list(spec.get("depends_on", [])),
             "coding_target": {
@@ -170,6 +250,8 @@ class BrokerReadAdapter:
             "validation_state": task.get("validation_state", "NOT_PERFORMED"),
             "review_state": task.get("review_state", "NOT_PERFORMED"),
             "escalation_state": task.get("escalation_state", "NONE"),
+            "stopping_reason": (escalation.get("reason") or admission.get("reason")
+                                or artifact_rejection.get("reason_code") or edit_failure.get("reason_code")),
             "provenance": {
                 "generation": task.get("execution_generation", 0),
                 "run_id": task.get("run_id"),
@@ -183,6 +265,7 @@ class BrokerReadAdapter:
             },
             "decomposition": task.get("decomposition"),
             "decomposition_child_id": task.get("decomposition_child_id"),
+            "artifact": artifact,
             "trace": {
                 "routing": {
                     "selected": decision.get("selected"),
@@ -205,9 +288,16 @@ class BrokerReadAdapter:
         from pepper_broker.summary import build_mission_summary
 
         tasks = [self._task_view(mission, task) for task in mission.get("tasks", [])]
+        persisted_objective = mission.get("objective") or ""
+        farm_workflow = self.is_farm_objective(persisted_objective)
+        display_objective = persisted_objective
+        if farm_workflow and "\n\n" in display_objective:
+            display_objective = display_objective.split("\n\n", 1)[1]
         return {
             "mission_id": mission.get("mission_id"),
-            "objective": _excerpt(mission.get("objective"), 220),
+            "objective": _excerpt(display_objective, 220),
+            "farm_workflow": farm_workflow,
+            "planning_source": mission.get("planning_source"),
             "status": mission.get("status"),
             "created_at": mission.get("created_at"),
             "updated_at": mission.get("updated_at"),
@@ -231,6 +321,11 @@ class BrokerReadAdapter:
         """Delegate one-task execution to Broker; never authorizes cloud."""
         result = self.missions.run_task(mission_id, task_id, allow_cloud=False)
         return self._mission_view(result)
+
+    def create_farm(self, objective: str, *, workspace: str | None = None,
+                    constraints: str = "", acceptance_criteria: str = "") -> dict[str, Any]:
+        return self.create_farm_mission(objective, workspace=workspace, constraints=constraints,
+                                        acceptance_criteria=acceptance_criteria)
 
     def resume_mission(self, mission_id: str) -> dict[str, Any]:
         """Delegate mission resume to Broker; never authorizes cloud."""

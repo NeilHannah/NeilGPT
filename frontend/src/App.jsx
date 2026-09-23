@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 const NAV = [
   { id: 'chat', label: 'Chat', icon: '◌', hint: 'Conversation' },
   { id: 'missions', label: 'Missions', icon: '⌘', hint: 'Execution graph' },
+  { id: 'farm', label: 'Farm to Broker', icon: '⇢', hint: 'Plan / one task' },
   { id: 'freepool', label: 'FREEPOOL', icon: '◈', hint: 'Open capacity' },
   { id: 'workshop', label: 'Workshop', icon: '▦', hint: 'Project spaces' },
 ]
@@ -180,19 +181,78 @@ function MissionPage({ missions, onSelect, connected, runTask, resumeMission, ru
       <section className="panel mission-detail-panel">
         {selected ? <>
           <div className="panel-heading mission-detail-heading"><div><div className="eyebrow">MISSION DAG · {selected.task_count} TASKS</div><h2>{selected.objective || 'Mission details'}</h2><div className="mono-sub">{selected.mission_id}</div></div><Status value={selected.status} /></div>
-          <div className="mission-toolbar"><div className="filter-tabs">{['ALL', 'QUEUED', 'COMPLETED', 'BLOCKED', 'ESCALATION_REQUIRED'].map(value => <button key={value} className={filter === value ? 'current' : ''} onClick={() => setFilter(value)}>{value.replaceAll('_', ' ')}</button>)}</div><div className="mission-actions"><button className="run-one-button" disabled={!connected || running} onClick={() => setResumeConfirmation(true)}>RESUME MISSION</button><button disabled title="Broker exposes no safe task-stop operation">STOP · UNAVAILABLE</button></div></div>
+          <div className="mission-toolbar"><div className="filter-tabs">{['ALL', 'QUEUED', 'COMPLETED', 'BLOCKED', 'ESCALATION_REQUIRED'].map(value => <button key={value} className={filter === value ? 'current' : ''} onClick={() => setFilter(value)}>{value.replaceAll('_', ' ')}</button>)}</div><div className="mission-actions"><button className="run-one-button" disabled={!connected || running || selected.farm_workflow} onClick={() => setResumeConfirmation(true)} title={selected.farm_workflow ? 'Farm missions advance one task at a time from FARM TO BROKER' : ''}>{selected.farm_workflow ? 'FARM · ONE TASK ONLY' : 'RESUME MISSION'}</button><button disabled title="Broker exposes no safe task-stop operation">STOP · UNAVAILABLE</button></div></div>
           {operationMessage && <div className="operation-message" role="status">{operationMessage}</div>}
           <div className="dag-list">{visible.map((task, index) => <div className="dag-task" role="button" tabIndex={0} key={task.task_id} onClick={() => onSelect(task)} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) onSelect(task) }}>
             <div className="dag-track"><span className={`dag-node ${task.status === 'COMPLETED' ? 'done' : ''}`}>{task.status === 'COMPLETED' ? '✓' : String(index + 1).padStart(2, '0')}</span>{index < visible.length - 1 && <i />}</div>
             <div className="dag-task-main"><div className="dag-task-title"><b>{task.id}</b><Status value={task.status} /></div><p>{task.title}</p><div className="dag-meta"><span>{task.kind}</span>{task.depends_on.length > 0 && <span>DEPENDS ON {task.depends_on.join(', ')}</span>}{task.coding_target?.path && <span className="path-chip">⌁ {task.coding_target.path}</span>}</div></div>
             <div className="dag-provider">{task.selected_provider ? <><b>{task.selected_provider}</b><small>{task.selected_model}</small></> : <span>Not routed</span>}<small>GEN {task.provenance.generation}</small></div><span className="chevron">›</span>
-            <span className="dag-run-action" onClick={event => { event.stopPropagation(); setConfirmTask(task) }}><button disabled={!connected || running} aria-label={`Run one task ${task.id}`}>RUN ONE TASK</button></span>
+            <span className="dag-run-action" onClick={event => { event.stopPropagation(); setConfirmTask(task) }}><button disabled={!connected || running || selected.farm_workflow} aria-label={`Run one task ${task.id}`}>{selected.farm_workflow ? 'USE FARM' : 'RUN ONE TASK'}</button></span>
           </div>)}</div>
         </> : <div className="empty-state"><div>⌘</div><b>Select a mission</b><span>Live task state and provenance will appear here.</span></div>}
       </section>
     </div>
     {confirmTask && <div className="confirm-backdrop" role="presentation"><section className="confirm-card" role="dialog" aria-modal="true" aria-labelledby="run-confirm-title"><div className="eyebrow">BROKER CONTROL · EXACTLY ONE TASK</div><h2 id="run-confirm-title">Run one task?</h2><dl><dt>Mission</dt><dd>{selected?.mission_id}</dd><dt>Task</dt><dd>{confirmTask.id} · {confirmTask.title}</dd><dt>Target</dt><dd>{confirmTask.coding_target?.path || 'No coding target declared'}</dd><dt>Current state</dt><dd>{confirmTask.status}; dependencies: {confirmTask.depends_on.join(', ') || 'none'}</dd><dt>Recorded selection</dt><dd>{confirmTask.selected_provider ? `${confirmTask.selected_provider} / ${confirmTask.selected_model} · ${confirmTask.cost_class || 'class unknown'}` : 'No persisted execution selection'}</dd><dt>Last routing candidates</dt><dd>{confirmTask.trace?.routing?.candidate_resources?.length ? confirmTask.trace.routing.candidate_resources.map(resource => `${resource.provider_id} / ${resource.model_id} (${resource.cost_class})`).join('; ') : 'Not recorded; Broker will determine at execution'}</dd><dt>Scarce/paid possibility</dt><dd>{confirmTask.trace?.routing?.candidate_resources?.length ? (confirmTask.trace.routing.candidate_resources.some(resource => !['LOCAL', 'FREE'].includes(resource.cost_class)) ? 'A restricted class appears among recorded candidates; Broker gates apply and NeilGPT cannot approve it.' : 'No restricted class in recorded candidates; final admission remains Broker-authoritative.') : 'Unknown from persisted routing evidence; Broker gates remain authoritative.'}</dd><dt>Approval boundary</dt><dd>Last routing data is informational and may be stale. Broker decides final routing. NeilGPT grants no scarce/paid approval; cloud is not authorized.</dd></dl><label className="confirm-check"><input type="checkbox" id="run-confirm-check" /> I explicitly request Broker to run only this task; Broker retains all admission and approval gates.</label><div className="confirm-actions"><button onClick={() => setConfirmTask(null)}>CANCEL</button><button className="run-one-button" onClick={async () => { const check = document.getElementById('run-confirm-check'); if (!check?.checked) return; const task = confirmTask; setConfirmTask(null); await runTask(selected.mission_id, task.id) }} disabled={!connected || running}>RUN ONE TASK</button></div></section></div>}
     {resumeConfirmation && <div className="confirm-backdrop"><section className="confirm-card" role="dialog" aria-modal="true" aria-labelledby="resume-confirm-title"><div className="eyebrow">MISSION-WIDE CONTROL</div><h2 id="resume-confirm-title">Resume mission?</h2><p className="danger-note">Resume may execute multiple newly eligible tasks in one Broker operation. This is not equivalent to RUN ONE TASK.</p><dl><dt>Mission</dt><dd>{selected?.mission_id}</dd><dt>Scope</dt><dd>Broker may continue all eligible mission work under its normal policy.</dd><dt>Cloud authorization</dt><dd>NeilGPT does not grant cloud authorization; Broker gates remain in force.</dd></dl><label className="resume-confirm-label">Type the exact mission ID to confirm<input value={typedMissionId} onChange={event => setTypedMissionId(event.target.value)} /></label><div className="confirm-actions"><button onClick={() => { setResumeConfirmation(false); setTypedMissionId('') }}>CANCEL</button><button className="run-one-button" disabled={!connected || running || typedMissionId !== selected?.mission_id} onClick={async () => { const mid = selected.mission_id; setResumeConfirmation(false); setTypedMissionId(''); await resumeMission(mid) }}>RESUME MISSION</button></div></section></div>}
+  </div>
+}
+
+function FarmPage({ missions, connected, workspaceRoot, createFarm, runTask, running, operationMessage }) {
+  const farms = missions.filter(mission => mission.farm_workflow)
+  const [missionId, setMissionId] = useState('')
+  const [objective, setObjective] = useState('')
+  const [workspace, setWorkspace] = useState('')
+  const [constraints, setConstraints] = useState('')
+  const [acceptance, setAcceptance] = useState('')
+  const [confirmTask, setConfirmTask] = useState(null)
+  useEffect(() => {
+    if (!farms.some(mission => mission.mission_id === missionId)) setMissionId(farms[0]?.mission_id || '')
+  }, [farms, missionId])
+  const selected = farms.find(mission => mission.mission_id === missionId)
+  async function submit(event) {
+    event.preventDefault()
+    if (!objective.trim() || !connected || running) return
+    const mission = await createFarm({ objective: objective.trim(), workspace: workspace.trim() || null,
+      constraints: constraints.trim(), acceptance_criteria: acceptance.trim() })
+    if (mission?.mission_id) { setMissionId(mission.mission_id); setObjective('') }
+  }
+  return <div className="farm-view">
+    <section className="farm-banner panel"><div><div className="eyebrow">OPERATOR WORKFLOW · BROKER AUTHORITY</div><h2>Farm to Broker</h2><p>Submit a bounded work brief. Broker creates and owns the persisted plan; execution remains off until you explicitly request one local task.</p></div><div className="farm-level"><Badge tone="mint">LEVEL 0 · PLAN ONLY</Badge><span>DEFAULT</span></div></section>
+    <div className="farm-grid">
+      <form className="panel farm-form" onSubmit={submit}>
+        <div className="panel-heading"><div><div className="eyebrow">NEW BROKER MISSION</div><h2>Work brief</h2></div><Badge tone={connected ? 'mint' : 'amber'}>{connected ? 'BROKER LINKED' : 'OFFLINE'}</Badge></div>
+        <label>Objective<textarea required maxLength={8000} value={objective} onChange={event => setObjective(event.target.value)} placeholder="Describe the outcome and boundaries. No shell commands." /></label>
+        <label>Workspace · optional<input value={workspace} onChange={event => setWorkspace(event.target.value)} placeholder={workspaceRoot || 'Broker-configured workspace only'} /></label>
+        <label>Constraints · optional<textarea maxLength={4000} value={constraints} onChange={event => setConstraints(event.target.value)} placeholder="Restrictions, non-goals, or required operating limits" /></label>
+        <label>Acceptance criteria · optional<textarea maxLength={4000} value={acceptance} onChange={event => setAcceptance(event.target.value)} placeholder="Observable conditions for a satisfactory result" /></label>
+        <div className="farm-note"><b>Planning limitation</b><span>Broker currently supplies its native deterministic rule-template plan. NeilGPT does not decompose, invent coding targets, select resources, or promise objective-specific task boundaries.</span></div>
+        <button className="farm-submit" disabled={!connected || running || !objective.trim()}>{running ? 'WAITING FOR BROKER…' : 'CREATE PLAN · NO EXECUTION'}</button>
+        {operationMessage && <div className="operation-message" role="status">{operationMessage}</div>}
+      </form>
+      <section className="panel farm-levels">
+        <div className="eyebrow">EXECUTION AUTHORITY</div><h2>Choose deliberately</h2>
+        <div className="level-row active"><Badge tone="mint">LEVEL 0</Badge><div><b>Plan only</b><small>Default. Mission creation does not run tasks.</small></div><Status value="ACTIVE" /></div>
+        <div className="level-row"><Badge tone="blue">LEVEL 1</Badge><div><b>Controlled local · one task</b><small>Explicit per-task action through Broker with cloud disabled.</small></div><Status value="OPERATOR ACTION" /></div>
+        <div className="level-row disabled"><Badge>LEVEL 2</Badge><div><b>Local + FREE</b><small>Unavailable until Broker exposes safe FREE authorization.</small></div><Status value="DISABLED" /></div>
+        <div className="level-row disabled"><Badge tone="amber">LEVEL 3</Badge><div><b>Escalation / restricted</b><small>Unavailable; no paid/scarce approval capability is exposed here.</small></div><Status value="DISABLED" /></div>
+        <div className="farm-stop">No “continue all eligible work” action is offered. Each next task requires a fresh operator decision.</div>
+      </section>
+    </div>
+    {farms.length > 0 && <section className="panel farm-plan">
+      <div className="panel-heading"><div><div className="eyebrow">PERSISTED BROKER PLAN</div><h2>Inspect before execution</h2></div><select aria-label="Select Farm mission" value={selected?.mission_id || ''} onChange={event => setMissionId(event.target.value)}>{farms.map(mission => <option key={mission.mission_id} value={mission.mission_id}>{mission.objective} · {mission.mission_id.slice(0, 8)}</option>)}</select></div>
+      {selected && <><div className="farm-mission-head"><div><b>{selected.objective}</b><small>{selected.mission_id} · {selected.planning_source || 'planning source unavailable'} · {selected.status}</small></div><Badge tone="blue">{selected.task_count} BROKER TASKS</Badge></div>
+        <div className="farm-task-list">{selected.tasks.map((task, index) => <article className="farm-task" key={task.task_id}>
+          <div className="farm-task-index">{String(index + 1).padStart(2, '0')}</div><div className="farm-task-main"><div className="farm-task-title"><b>{task.id}</b><Status value={task.status} /></div><p>{task.description}</p>
+            <div className="farm-task-meta"><span>{task.kind} · {task.expected_complexity}</span><span>Needs: {task.required_capabilities.join(', ') || 'Broker classification'}</span><span>Depends: {task.depends_on.join(', ') || 'none'}</span><span>Validate: {task.validators.map(v => v.type || v).join(', ') || 'Broker defaults'}</span><span>Review: {task.review_requirement}</span>{task.coding_target && <span>Target: {task.coding_target.path} · base {task.coding_target.base_sha256 || 'not recorded'}</span>}</div>
+            <div className="farm-task-evidence"><Status value={task.validation_state} /><Status value={task.review_state} /><Status value={task.escalation_state} /><span>{task.attempt_count} attempts</span><span>{task.selected_provider ? `${task.selected_provider} / ${task.selected_model || 'model unavailable'} · ${task.cost_class || 'class unknown'}` : 'Resource class not proposed until Broker routing'}</span><span>Provenance: {task.provenance.result_reference || 'no run yet'}</span>{task.stopping_reason && <span>Stop: {task.stopping_reason}</span>}</div>
+            {task.artifact && <div className="farm-artifact"><b>{task.artifact.state === 'ARTIFACT_READY_APPLICATION_REQUIRED' ? 'ARTIFACT READY — APPLICATION REQUIRED' : 'ARTIFACT NOT VALIDATED / REJECTED'}</b><span>{task.artifact.files.map(file => file.path).join(', ')}</span><small>Base SHA: {task.artifact.files.map(file => file.base_sha256 || 'not recorded').join(', ')} · Artifact SHA: {task.artifact.artifact_sha256 || 'not recorded'} · Diff SHA: {task.artifact.diff_sha256 || 'not recorded'}</small><small>Validation {task.artifact.validation_state} · review {task.artifact.review_state}. NeilGPT cannot apply this artifact.</small></div>}
+            {(task.status === 'ESCALATION_REQUIRED' || task.validation_state === 'FAILED' || task.review_state === 'DISAGREEMENT' || task.review_state === 'UNAVAILABLE') && <div className="farm-stop">STOP — Broker reports escalation, validation failure, or unresolved review. Inspect Broker Trace; no automatic recovery is offered.</div>}
+          </div>
+          <button className="farm-run" disabled={!connected || running || task.status !== 'QUEUED' || task.validation_state === 'FAILED' || ['UNAVAILABLE', 'DISAGREEMENT'].includes(task.review_state) || task.provenance?.lifecycle === 'RETIRED' || task.provenance?.lifecycle === 'SUPERSEDED'} onClick={() => setConfirmTask(task)} title="Only queued tasks are offered here; Broker rechecks all execution eligibility">RUN ONE · LEVEL 1</button>
+        </article>)}</div>
+      </>}
+    </section>}
+    {confirmTask && selected && <div className="confirm-backdrop"><section className="confirm-card" role="dialog" aria-modal="true" aria-labelledby="farm-run-title"><div className="eyebrow">LEVEL 1 · BROKER CONTROLLED</div><h2 id="farm-run-title">Run exactly one task?</h2><p className="danger-note">This sends one explicit task request to Broker with cloud disabled. Broker still decides dependency, coding-target, routing, validation and review eligibility. No sibling or dependent is automatically requested by NeilGPT.</p><dl><dt>Mission</dt><dd>{selected.mission_id}</dd><dt>Task</dt><dd>{confirmTask.id} · {confirmTask.title}</dd><dt>Dependencies</dt><dd>{confirmTask.depends_on.join(', ') || 'none'}</dd><dt>Target authority</dt><dd>{confirmTask.coding_target?.path || 'Not declared'}</dd><dt>Cloud</dt><dd>Disabled by NeilGPT adapter; Broker gates remain authoritative.</dd></dl><label className="confirm-check"><input type="checkbox" id="farm-level1-check" /> I explicitly authorize this one LEVEL 1 task.</label><div className="confirm-actions"><button onClick={() => setConfirmTask(null)}>CANCEL</button><button className="run-one-button" disabled={!connected || running} onClick={async () => { if (!document.getElementById('farm-level1-check')?.checked) return; const task = confirmTask; setConfirmTask(null); await runTask(selected.mission_id, task.id, true) }}>RUN ONE TASK</button></div></section></div>}
   </div>
 }
 
@@ -244,6 +304,7 @@ export default function App() {
   const [missions, setMissions] = useState([])
   const [freepool, setFreepool] = useState(null)
   const [connected, setConnected] = useState(false)
+  const [workspaceRoot, setWorkspaceRoot] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [selectedTask, setSelectedTask] = useState(null)
@@ -261,6 +322,7 @@ export default function App() {
         healthResponse.json(), providerResponse.json(), missionResponse.json(), freepoolResponse.json(),
       ])
       setConnected(health.status === 'ok')
+      setWorkspaceRoot(health.workspace_root || '')
       setProviders(providerData.providers || [])
       setMissions(missionData.missions || [])
       setFreepool(freepoolData)
@@ -276,6 +338,7 @@ export default function App() {
   async function brokerOperation(path, payload) {
     setRunning(true)
     setOperationMessage('Broker accepted the explicit request; waiting for its operation result…')
+    let returnedMission = null
     try {
       const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
       if (!response.ok) throw new Error((await response.json()).detail || 'Broker request rejected')
@@ -295,11 +358,13 @@ export default function App() {
           if (event.state === 'BROKER_OPERATION_FAILED') setOperationMessage(`Broker operation failed (${event.error}); refresh state and inspect Broker Trace.`)
           else if (event.state === 'BROKER_RETURNED') {
             setMissions(current => [event.mission, ...current.filter(item => item.mission_id !== event.mission.mission_id)])
+            returnedMission = event.mission
             setOperationMessage('Broker returned its persisted mission state. Review status and trace before another action.')
           } else setOperationMessage(event.state.replaceAll('_', ' '))
         }
       }
       await refresh()
+      return returnedMission
     } catch (operationError) {
       setOperationMessage(operationError.message || 'Broker disconnected; execution state may need refreshing.')
       if (operationError instanceof TypeError) setConnected(false)
@@ -335,9 +400,12 @@ export default function App() {
     }
   }
 
-  function runTask(missionId, taskId) {
-    return brokerOperation(`/api/missions/${encodeURIComponent(missionId)}/tasks/${encodeURIComponent(taskId)}/run`, { confirmed: true })
+  function runTask(missionId, taskId, level1 = false) {
+    const mission = missions.find(item => item.mission_id === missionId)
+    return brokerOperation(`/api/missions/${encodeURIComponent(missionId)}/tasks/${encodeURIComponent(taskId)}/run`, { confirmed: true, ...((level1 || mission?.farm_workflow) ? { execution_level: 'LEVEL_1' } : {}) })
   }
+
+  function createFarm(payload) { return brokerOperation('/api/farm', payload) }
 
   function resumeMission(missionId) {
     return brokerOperation(`/api/missions/${encodeURIComponent(missionId)}/resume`, { confirmation: missionId })
@@ -350,6 +418,7 @@ export default function App() {
   const pageInfo = useMemo(() => ({
     chat: ['OPERATOR CONSOLE / 01', 'Chat'],
     missions: ['EXECUTION OVERSIGHT / 02', 'Missions'],
+    farm: ['OPERATOR WORKFLOW / 05', 'Farm to Broker'],
     freepool: ['CAPACITY INTELLIGENCE / 03', 'FREEPOOL'],
     workshop: ['PROJECT SPACES / 04', 'Workshop'],
   }[page]), [page])
@@ -364,6 +433,7 @@ export default function App() {
         {error && <div className="api-alert"><span>!</span>{error}<button onClick={refresh}>RETRY</button></div>}
         {page === 'chat' && <ChatPage providers={providers} connected={connected} submitChat={brokerChat} />}
         {page === 'missions' && <MissionPage missions={missions} onSelect={setSelectedTask} connected={connected} runTask={runTask} resumeMission={resumeMission} running={running} operationMessage={operationMessage} />}
+        {page === 'farm' && <FarmPage missions={missions} connected={connected} workspaceRoot={workspaceRoot} createFarm={createFarm} runTask={runTask} running={running} operationMessage={operationMessage} />}
         {page === 'freepool' && <FreepoolPage data={freepool} />}
         {page === 'workshop' && <WorkshopPage />}
       </div>

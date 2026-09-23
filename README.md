@@ -27,6 +27,12 @@ Create a Python virtual environment, install `backend/requirements.txt`, set `PE
 
 The adapter reads Broker's registry, persisted missions, summaries, provider observations, and budget state through existing Python APIs. It never reads credential values into an API response. Chat and mission execution delegate to Broker; only Workshop cards and FREEPOOL census enrichment are DEMO/MOCK.
 
+## Farm to Broker
+
+The **Farm to Broker** page submits an objective, optional constraints, acceptance criteria, and an optional workspace path to Broker's existing `Missions.create(objective)` API. Broker currently creates its deterministic `RULE_TEMPLATE` plan; NeilGPT does not generate a DAG, invent coding targets, or execute work during submission. The Broker instance is configured for one workspace, so a supplied path must resolve to that configured Broker root.
+
+New Farm missions default to **Level 0 — Plan Only**. **Level 1** is an explicit, confirmed one-task request delegated to Broker's `Missions.run_task(..., allow_cloud=False)` path. Farm missions cannot use mission-wide resume from NeilGPT. Level 2 and Level 3 are unavailable. There is no automatic continue loop, direct provider access, or repository artifact application. Validated coding artifacts are shown as requiring application; artifacts that failed validation are labelled rejected/not validated. Broker does not currently expose a safe artifact-application operation through this adapter.
+
 Phase 2 chat delegates prompts to the same existing `Broker.run(Task(...))` path used by Broker's `run <request>` CLI; prompts use automatic Broker classification, normal validation/review, and `allow_cloud=False`. Mission actions use Broker's existing `Missions.run_task()`, `Missions.resume()`, and reasoned `Missions.retry()` methods. Run-one-task, retry, and mission-resume use distinct confirmations; resume may process multiple newly eligible tasks. The API streams operation lifecycle events over SSE, not generated tokens. Stop and paid/scarce approval remain unavailable because Broker exposes no suitable safe interfaces. NeilGPT includes no provider adapter or routing implementation.
 
 ## Tests
