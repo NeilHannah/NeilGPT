@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -215,3 +216,101 @@ def test_task_projection_preserves_validation_review_provenance_and_artifact_bou
     task["validation_state"] = "PASSED"
     ready = adapter._task_view(mission, task)
     assert ready["artifact"]["state"] == "ARTIFACT_READY_APPLICATION_REQUIRED"
+
+
+def test_task_projection_exposes_persisted_output_and_each_broker_attempt_without_merging(tmp_path):
+    first = {"attempt_id": 1, "role": "worker", "provider_id": "local-qwen3",
+             "model_id": "Qwen3-4B-Q4_K_M", "cost_class": "LOCAL", "status": "FAILED",
+             "executed": True, "error": {"code": "TRUNCATED", "message": "Generation reached its token limit"},
+             "metadata": {"max_tokens": 256, "thinking_mode": "DISABLED", "timeout_seconds": 240}}
+    second = {"attempt_id": 2, "role": "worker", "provider_id": "local-qwen3",
+              "model_id": "Qwen3-4B-Q4_K_M", "cost_class": "LOCAL", "status": "SUCCEEDED",
+              "executed": True, "truncation_retry": True, "retry_of": 1, "duration_seconds": 27.5,
+              "metadata": {"max_tokens": 512, "thinking_mode": "DISABLED", "timeout_seconds": 240,
+                           "execution_telemetry": {"version": 1, "last_phase": "RESPONSE_RECEIVED",
+                               "attempt_duration_seconds": 27.5,
+                               "usage": {"prompt_tokens": 317, "completion_tokens": 325, "total_tokens": 642}}}}
+    values = {"runs/run-farm/result.json": {
+        "final_status": "LOCAL_SUCCESS", "output": "Persisted answer from Broker.",
+        "attempts": [first, second], "validation": [{"validator": "nonempty", "status": "PASSED"}],
+        "review": {"status": "NOT_PERFORMED", "reason": "Review not required by task policy"},
+    }}
+    _, adapter, _, _ = make_client(tmp_path, values=values)
+    mission = Missions._mission("[NEILGPT_FARM_V1]\nFARM fixture")
+    task = mission["tasks"][0]
+    task.update(status="COMPLETED", result_reference="runs/run-farm/result.json", run_id="run-farm",
+                attempts=[first, second], execution_generation=1, validation_state="PASSED",
+                review_state="NOT_PERFORMED")
+
+    view = adapter._task_view(mission, task)
+
+    assert view["result_output"] == "Persisted answer from Broker."
+    assert view["final_status"] == "LOCAL_SUCCESS"
+    assert view["trace"]["result"]["attempts"][0]["error_code"] == "TRUNCATED"
+    assert view["trace"]["result"]["attempts"][0]["metadata"]["max_tokens"] == 256
+    assert view["trace"]["result"]["attempts"][1]["metadata"]["max_tokens"] == 512
+    assert view["trace"]["result"]["attempts"][1]["metadata"]["thinking_mode"] == "DISABLED"
+    assert view["trace"]["result"]["attempts"][1]["truncation_retry"] is True
+    assert view["trace"]["result"]["attempts"][1]["retry_of"] == 1
+    assert view["trace"]["result"]["attempts"][1]["metadata"]["execution_telemetry"]["usage"]["total_tokens"] == 642
+    assert view["validation_state"] == "PASSED"
+    assert view["review_state"] == "NOT_PERFORMED"
+
+
+def test_task_projection_surfaces_actual_worker_failure_separately_from_escalation(tmp_path):
+    values = {"runs/failure/result.json": {
+        "final_status": "ESCALATION_RECOMMENDED", "output": None,
+        "attempts": [{"attempt_id": 1, "role": "worker", "status": "FAILED",
+                      "error": {"code": "TIMEOUT", "message": "Worker exceeded its deadline"}}],
+        "escalation": {"reason": "Approval required", "status": "APPROVAL_REQUIRED"},
+    }}
+    _, adapter, _, _ = make_client(tmp_path, values=values)
+    mission = Missions._mission("failure fixture")
+    task = mission["tasks"][0]
+    task.update(status="ESCALATION_REQUIRED", result_reference="runs/failure/result.json",
+                escalation_state="APPROVAL_REQUIRED")
+
+    view = adapter._task_view(mission, task)
+
+    assert view["execution_failure"] == {"code": "TIMEOUT", "message": "Worker exceeded its deadline", "attempt_id": 1}
+    assert view["final_status"] == "ESCALATION_RECOMMENDED"
+    assert view["trace"]["result"]["escalation"]["status"] == "APPROVAL_REQUIRED"
+    assert view["result_output"] is None
+
+
+def test_launcher_is_path_relative_and_fails_safely_without_changing_execution_policy():
+    root = Path(__file__).parents[1]
+    launcher = (root / "scripts/start-neilgpt.ps1").read_text(encoding="utf-8")
+    wrapper = (root / "scripts/start-neilgpt.cmd").read_text(encoding="utf-8")
+    assert "$PSScriptRoot" in launcher
+    assert "8766" in launcher and "5173" in launcher
+    assert "npm.cmd" in launcher
+    assert "GetActiveTcpListeners" in launcher
+    assert "System.Diagnostics.ProcessStartInfo" in launcher
+    assert "$StartInfo.UseShellExecute = $false" in launcher
+    assert "$StartInfo.RedirectStandardInput = $true" in launcher
+    assert "$Process.StandardInput.Close()" in launcher
+    assert "1>\"{2}\" 2>\"{3}\"" in launcher
+    assert "1>\"{1}\" 2>\"{2}\"" in launcher
+    assert "\\NUL" not in launcher and "'NUL'" not in launcher
+    assert "Nothing was stopped or reconfigured" in launcher
+    assert "Start-Process 'http://127.0.0.1:5173'" in launcher
+    assert "ExecutionPolicy" not in launcher
+    assert "Remove-Process" not in launcher and "Stop-Process" not in launcher
+    assert "start-neilgpt.ps1" in wrapper
+
+
+def test_unavailable_result_stays_unavailable_and_operator_ui_keeps_run_one_separate():
+    root = Path(__file__).parents[1]
+    app_source = (root / "frontend/src/App.jsx").read_text(encoding="utf-8")
+    mission = Missions._mission("unavailable fixture")
+    task = mission["tasks"][0]
+    _, adapter, _, _ = make_client(Path(__file__).parent)
+    view = adapter._task_view(mission, task)
+
+    assert view["result_output"] is None
+    assert view["trace"]["result"]["attempts"] == []
+    assert "Persisted output unavailable." in app_source
+    assert "INSPECT RESULT / TRACE" in app_source
+    assert "RETRY VIA BROKER" in app_source
+    assert "Choose RUN ONE separately" in app_source

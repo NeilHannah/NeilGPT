@@ -42,6 +42,9 @@ def _attempt_metadata(metadata: Any) -> dict[str, Any]:
     for key in ("timeout_seconds", "max_tokens"):
         if isinstance(metadata.get(key), (int, float)):
             safe[key] = metadata[key]
+    thinking_mode = metadata.get("thinking_mode")
+    if isinstance(thinking_mode, str):
+        safe["thinking_mode"] = thinking_mode
     return safe
 
 
@@ -152,10 +155,12 @@ class BrokerReadAdapter:
         decision = routing.get("decision") or {}
         attempts = task.get("attempts") or []
         latest_attempt = attempts[-1] if attempts else None
-        provider_id = task.get("selected_provider") or (latest_attempt or {}).get("provider_id") or decision.get("selected")
-        provider = next((r for r in self.resources if r.provider_id == provider_id), None)
         persisted = self.store.read(task.get("result_reference"), {}) if task.get("result_reference") else {}
         result_attempts = persisted.get("attempts") or []
+        latest_persisted_attempt = result_attempts[-1] if result_attempts else None
+        provider_id = (task.get("selected_provider") or (latest_attempt or {}).get("provider_id")
+                       or (latest_persisted_attempt or {}).get("provider_id") or decision.get("selected"))
+        provider = next((r for r in self.resources if r.provider_id == provider_id), None)
         coding_context = persisted.get("coding_context") or {}
         admission = persisted.get("admission") if isinstance(persisted.get("admission"), dict) else {}
         escalation = persisted.get("escalation") if isinstance(persisted.get("escalation"), dict) else {}
@@ -208,8 +213,11 @@ class BrokerReadAdapter:
             "admission": persisted.get("admission"),
             "attempts": [{**{key: attempt.get(key) for key in (
                 "attempt_id", "provider_id", "model_id", "role", "status", "executed",
-                "duration_seconds", "runtime_class"
-            )}, "metadata": _attempt_metadata(attempt.get("metadata"))} for attempt in result_attempts],
+                "duration_seconds", "runtime_class", "cost_class", "truncation_retry", "retry_of"
+            )}, "error_code": (attempt.get("error") or {}).get("code"),
+                "error_message": _excerpt((attempt.get("error") or {}).get("message"), 300)
+                if (attempt.get("error") or {}).get("message") is not None else None,
+                "metadata": _attempt_metadata(attempt.get("metadata"))} for attempt in result_attempts],
             "validation": persisted.get("validation", []),
             "review": persisted.get("review", {}),
             "escalation": ({key: _excerpt(escalation.get(key), 300)
@@ -221,6 +229,8 @@ class BrokerReadAdapter:
             ) if key in coding_context},
             "git_commit": persisted.get("git_commit") or task.get("git_commit"),
         }
+        failed_attempt = next((attempt for attempt in reversed(result_attempts)
+                               if isinstance(attempt, dict) and isinstance(attempt.get("error"), dict)), None)
         return {
             "task_id": task.get("task_id"),
             "parent_mission": mission.get("mission_id"),
@@ -233,6 +243,8 @@ class BrokerReadAdapter:
             "validators": list(spec.get("validators", [])),
             "review_requirement": spec.get("review", "auto"),
             "status": task.get("status"),
+            "final_status": persisted.get("final_status"),
+            "result_output": persisted.get("output") if isinstance(persisted.get("output"), str) else None,
             "depends_on": list(spec.get("depends_on", [])),
             "coding_target": {
                 "path": target.get("path"),
@@ -240,9 +252,10 @@ class BrokerReadAdapter:
                 "base_sha256": target.get("base_sha256"),
             } if target else None,
             "selected_provider": provider_id,
-            "selected_model": provider.model_id if provider else (latest_attempt or {}).get("model_id"),
-            "cost_class": provider.cost_class if provider else None,
-            "attempt_count": len(attempts),
+            "selected_model": (provider.model_id if provider else (latest_attempt or {}).get("model_id")
+                               or (latest_persisted_attempt or {}).get("model_id")),
+            "cost_class": provider.cost_class if provider else (latest_persisted_attempt or {}).get("cost_class"),
+            "attempt_count": len(attempts) if attempts else len(result_attempts),
             "attempts": [{**{key: attempt.get(key) for key in (
                 "attempt_id", "provider_id", "model_id", "role", "status", "executed",
                 "duration_seconds", "runtime_class"
@@ -252,6 +265,10 @@ class BrokerReadAdapter:
             "escalation_state": task.get("escalation_state", "NONE"),
             "stopping_reason": (escalation.get("reason") or admission.get("reason")
                                 or artifact_rejection.get("reason_code") or edit_failure.get("reason_code")),
+            "execution_failure": ({"code": failed_attempt["error"].get("code"),
+                                   "message": _excerpt(failed_attempt["error"].get("message"), 300),
+                                   "attempt_id": failed_attempt.get("attempt_id")}
+                                  if failed_attempt else None),
             "provenance": {
                 "generation": task.get("execution_generation", 0),
                 "run_id": task.get("run_id"),
