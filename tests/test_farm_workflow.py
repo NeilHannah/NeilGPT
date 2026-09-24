@@ -141,6 +141,78 @@ def test_farm_is_plan_only_until_explicit_level_one_single_task_request(tmp_path
     assert next(task for task in returned_tasks if task["id"] == "dependent")["attempt_count"] == 0
 
 
+def test_farm_requirements_task_uses_explicit_level_one_broker_path(tmp_path):
+    client, _, missions, broker = make_client(tmp_path)
+    missions.item = Missions._mission(FARM_OBJECTIVE_MARKER + "\nQC design")
+    requirements = missions.item["tasks"][0]
+    requirements["spec"].update(id="requirements", depends_on=[])
+    requirements["task_id"] = MID + ":requirements"
+
+    response = client.post(
+        f"/api/missions/{MID}/tasks/requirements/run",
+        json={"confirmed": True, "execution_level": "LEVEL_1"},
+    )
+
+    assert response.status_code == 200
+    assert missions.execution_calls == [("run_task", MID, "requirements", False)]
+    assert broker.run_calls == []
+
+
+def test_missions_page_keeps_farm_resume_disabled_and_disables_unready_farm_tasks():
+    root = Path(__file__).parents[1]
+    source = (root / "frontend/src/App.jsx").read_text(encoding="utf-8")
+    helper = source.split("function farmTaskUnavailable(task, tasks) {", 1)[1].split("\n}", 1)[0]
+    missions_page = source.split("function MissionPage(", 1)[1].split("function farmTaskUnavailable", 1)[0]
+
+    assert "disabled={!connected || running || (selected.farm_workflow && farmTaskUnavailable(task, selected.tasks))}" in missions_page
+    assert "disabled={!connected || running || selected.farm_workflow}" in missions_page
+    assert "const dependencies = asArray(task?.depends_on)" in helper
+    assert "prerequisite?.status === 'COMPLETED'" in helper
+    assert "prerequisitesIncomplete" in helper
+    assert "task.status !== 'QUEUED'" in helper
+    assert "task.validation_state === 'FAILED'" in helper
+    assert "task.provenance?.lifecycle === 'RETIRED'" in helper
+    assert "task.provenance?.lifecycle === 'SUPERSEDED'" in helper
+
+
+def test_task_detail_handles_structured_and_malformed_trace_fields_without_react_object_children():
+    root = Path(__file__).parents[1]
+    source = (root / "frontend/src/App.jsx").read_text(encoding="utf-8")
+    drawer = source.split("function MissionDrawer(", 1)[1].split("function TraceSection", 1)[0]
+
+    assert "displayValue(asRecord(traceResult.classification).class || asRecord(traceResult.classification).code || traceResult.classification || task.escalation_state)" in drawer
+    assert "if (!isRecord(rawTrace))" in drawer
+    assert "Broker trace incomplete" in drawer
+    assert "asArray(traceResult.attempts).filter(isRecord)" in drawer
+    assert "asArray(traceResult.validation).filter(isRecord)" in drawer
+
+
+def test_task_projection_preserves_structured_admission_classification_for_safe_rendering(tmp_path):
+    classification = {
+        "kind": "extraction", "deterministic": False,
+        "operation": None, "difficulty": "potentially_difficult",
+        "input_token_upper_estimate": 4559, "review_required": False,
+    }
+    values = {"runs/admission/result.json": {
+        "final_status": "PRE_EXECUTION_ADMISSION_REJECTED",
+        "classification": classification,
+        "admission": {"classification": "PRE_EXECUTION_ADMISSION_REJECTED",
+                      "reason_code": "NO_PROVIDER_PASSED_ADMISSION"},
+        "attempts": [], "validation": [], "review": {"status": "NOT_PERFORMED"},
+        "escalation": {"reason": "No permitted worker completed the task"},
+    }}
+    _, adapter, _, _ = make_client(tmp_path, values=values)
+    mission = Missions._mission("[NEILGPT_FARM_V1]\nFARM fixture")
+    task = mission["tasks"][0]
+    task.update(status="ESCALATION_REQUIRED", result_reference="runs/admission/result.json",
+                escalation_state="APPROVAL_REQUIRED")
+
+    view = adapter._task_view(mission, task)
+
+    assert view["trace"]["result"]["classification"] == classification
+    assert view["trace"]["result"]["admission"]["reason_code"] == "NO_PROVIDER_PASSED_ADMISSION"
+
+
 def test_farm_mission_wide_resume_is_blocked_but_ordinary_resume_remains_native(tmp_path):
     client, _, missions, _ = make_client(tmp_path)
     farm(client)
