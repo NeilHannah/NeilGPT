@@ -1,23 +1,31 @@
-name: FREEPOOL read adapter regression
+name: FREEPOOL public software validation
 on:
   push:
     branches: [freepool-qualification-20261217]
+  workflow_call:
 permissions:
   contents: read
+concurrency:
+  group: freepool-public-validation
+  cancel-in-progress: false
 jobs:
-  read-adapter:
+  validate:
+    if: github.repository == 'NeilHannah/NeilGPT'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Install test dependencies
-        run: python3 -m pip install --disable-pip-version-check -r backend/requirements-dev.txt
-      - name: Run public read adapter regression suite
+      - name: Install public Python dependencies
         run: |
-          /usr/bin/time -v python3 - <<'PY'
+          python3 -m venv "$RUNNER_TEMP/freepool-venv"
+          "$RUNNER_TEMP/freepool-venv/bin/python" -m pip install --disable-pip-version-check -r backend/requirements-dev.txt
+      - name: Standalone public adapter regression
+        run: |
+          "$RUNNER_TEMP/freepool-venv/bin/python" - <<'PY'
           import importlib
+          from pathlib import Path
           from backend.neilgpt.broker_adapter import BrokerReadAdapter
           original = BrokerReadAdapter.__init__
           try:
@@ -26,6 +34,56 @@ jobs:
           finally:
               BrokerReadAdapter.__init__ = original
           import pytest
-          raise SystemExit(pytest.main(["-q", "tests/test_read_adapter.py", "-k", "api_exposes_only_expected_routes or health_identifies_explicit_operator_controlled_mode"]))
+          result = pytest.main(["-q", "tests/test_read_adapter.py", "-k", "api_exposes_only_expected_routes or health_identifies_explicit_operator_controlled_mode"])
+          if result == 0: (Path(__import__("os").environ["RUNNER_TEMP"]) / "ok-regression").touch()
+          raise SystemExit(result)
           PY
-
+      - name: Compile backend source
+        run: |
+          python3 -m compileall -q backend/neilgpt
+          touch "$RUNNER_TEMP/ok-python-compile"
+      - name: Validate Python dependency consistency
+        run: |
+          "$RUNNER_TEMP/freepool-venv/bin/python" -m pip check
+          touch "$RUNNER_TEMP/ok-python-dependencies"
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Validate frontend dependency tree
+        working-directory: frontend
+        run: |
+          npm ls --all
+          touch "$RUNNER_TEMP/ok-node-dependencies"
+      - name: Build production frontend
+        working-directory: frontend
+        run: |
+          npm run build
+          test -f dist/index.html
+          touch "$RUNNER_TEMP/ok-build"
+      - name: Validate release archive
+        working-directory: frontend
+        run: |
+          tar -czf "$RUNNER_TEMP/frontend-release.tgz" dist
+          tar -tzf "$RUNNER_TEMP/frontend-release.tgz" | grep -q 'dist/index.html'
+          sha256sum "$RUNNER_TEMP/frontend-release.tgz" | cut -d' ' -f1 > "$RUNNER_TEMP/archive-sha256"
+          touch "$RUNNER_TEMP/ok-package"
+      - name: Audit locked frontend dependencies
+        working-directory: frontend
+        run: |
+          npm audit --audit-level=high
+          touch "$RUNNER_TEMP/ok-security"
+      - name: Emit verifiable result artifact
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, json, hashlib, base64
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          names = ["regression", "python-compile", "python-dependencies", "node-dependencies", "build", "package", "security"]
+          result = {"commit": os.environ["GITHUB_SHA"], "checks": {n: (root / ("ok-" + n)).exists() for n in names}}
+          if (root / "archive-sha256").exists():
+              result["archive_sha256"] = (root / "archive-sha256").read_text().strip()
+          data = json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
+          print("FREEPOOL_RESULT_B64=" + base64.b64encode(data).decode())
+          print("FREEPOOL_RESULT_SHA256=" + hashlib.sha256(data).hexdigest())
+          PY
