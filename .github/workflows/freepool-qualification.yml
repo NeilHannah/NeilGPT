@@ -72,6 +72,15 @@ jobs:
         run: |
           npm audit --audit-level=high
           touch "$RUNNER_TEMP/ok-security"
+      - name: Validate Python syntax compatibility
+        run: |
+          python3 .github/scripts/freepool_validate.py compatibility
+          touch "$RUNNER_TEMP/ok-compatibility"
+      - name: Generate and validate API documentation
+        run: |
+          python3 .github/scripts/freepool_validate.py documentation "$RUNNER_TEMP/api-routes.md"
+          test -s "$RUNNER_TEMP/api-routes.md"
+          touch "$RUNNER_TEMP/ok-documentation"
       - name: Emit verifiable result artifact
         if: always()
         run: |
@@ -79,7 +88,7 @@ jobs:
           import os, json, hashlib, base64
           from pathlib import Path
           root = Path(os.environ["RUNNER_TEMP"])
-          names = ["regression", "python-compile", "python-dependencies", "node-dependencies", "build", "package", "security"]
+          names = ["regression", "python-compile", "python-dependencies", "node-dependencies", "build", "package", "security", "compatibility", "documentation"]
           result = {"commit": os.environ["GITHUB_SHA"], "checks": {n: (root / ("ok-" + n)).exists() for n in names}}
           if (root / "archive-sha256").exists():
               result["archive_sha256"] = (root / "archive-sha256").read_text().strip()
